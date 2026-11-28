@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
+	"os/signal"
 	"sync"
 	"time"
 
@@ -29,18 +29,20 @@ unless --auto-approve is set.`,
 		{Name: "target", Short: "t", Default: "", Usage: "Apply only this resource (type::name)"},
 		{Name: "auto-approve", Short: "y", Default: "false", Usage: "Skip confirmation prompt"},
 		{Name: "plan", Short: "p", Default: "", Usage: "Use a previously saved plan file"},
-		{Name: "parallelism", Default: "10", Usage: "Max concurrent operations"},
-		{Name: "refresh", Default: "true", Usage: "Refresh state before applying"},
+		{Name: "refresh", Short: "r", Default: "false", Usage: "Read live state back from providers before planning"},
 	},
 	Run: runGrip,
 }
 
 func runGrip(args []string, flags map[string]string) error {
-	ctx := context.Background()
+	// Ctrl-C stops the run between resources; what was already applied is
+	// saved to state first.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopSignals()
 
 	ui.PrintBannerSmall("grip")
 
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 	autoApprove := flagSet(flags, "auto-approve") || flagSet(flags, "y")
 	planFile := flagVal(flags, "plan", "")
 	target := flagVal(flags, "target", "")
@@ -51,15 +53,20 @@ func runGrip(args []string, flags map[string]string) error {
 	// 1. Load project
 	spin := ui.NewSpinner("Loading Scute project")
 	spin.Start()
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
 		return err
 	}
 	spin.Stop(true)
+	notePinnedSnacks(loaded)
 
 	// 2. Configure providers
+	secretResolver := secretResolverFor(loaded)
+	if err := resolveHabitatSecrets(loaded, secretResolver); err != nil {
+		return err
+	}
 	spin = ui.NewSpinner("Configuring providers")
 	spin.Start()
 	warnings := registerProviders(ctx, loaded)
@@ -71,11 +78,27 @@ func runGrip(args []string, flags map[string]string) error {
 	// 3. Load state backend
 	spin = ui.NewSpinner("Loading current state")
 	spin.Start()
-	stateBackend, _ := loadBackend(loaded)
+	stateBackend, stateDesc, err := loadBackend(loaded)
+	if err != nil {
+		spin.Stop(false)
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
+		return err
+	}
 	spin.Stop(true)
+	ui.Label("State", fmt.Sprintf("%s/%s in %s", loaded.Stack.Name, loaded.Stack.Workspace, stateDesc))
 
 	// 4. Build engine
 	engine := core.NewEngine(loaded.Stack, stateBackend)
+	engine.SetSecretResolver(secretResolver)
+
+	// Hold the state lock from the plan through the apply so nothing else
+	// changes state in between.
+	unlock, err := engine.Lock(ctx)
+	if err != nil {
+		ui.Error(err.Error())
+		return err
+	}
+	defer unlock()
 
 	// 5. Compute or load plan
 	var plan *core.PlanResult
@@ -96,9 +119,23 @@ func runGrip(args []string, flags map[string]string) error {
 		}
 		spin.Stop(true)
 	} else {
-		spin = ui.NewSpinner("Computing resource dependency graph")
-		spin.Start()
-		spin.Stop(true)
+		if flagSet(flags, "refresh") {
+			spin = ui.NewSpinner("Refreshing state from providers")
+			spin.Start()
+			refresh, err := engine.Refresh(ctx)
+			if err != nil {
+				spin.Stop(false)
+				ui.Error(fmt.Sprintf("Refresh failed: %s", err))
+				return err
+			}
+			spin.Stop(true)
+			for _, d := range refresh.Drifted {
+				ui.Warn(fmt.Sprintf("%s has drifted from its recorded state", resourceLabel(d.ResourceID)))
+			}
+			for _, e := range refresh.Errors {
+				ui.Warn(fmt.Sprintf("refresh: %s", e))
+			}
+		}
 
 		spin = ui.NewSpinner("Calculating diffs")
 		spin.Start()
@@ -112,28 +149,10 @@ func runGrip(args []string, flags map[string]string) error {
 	}
 
 	// 6. Filter by target if specified
-	if target != "" {
-		var filtered []*core.Diff
-		for _, d := range plan.Diffs {
-			if string(d.ResourceID) == target || strings.HasSuffix(string(d.ResourceID), "::"+target) {
-				filtered = append(filtered, d)
-			}
-		}
-		plan.Diffs = filtered
-		// Recount
-		plan.Adds, plan.Updates, plan.Destroys, plan.NoOps = 0, 0, 0, 0
-		for _, d := range plan.Diffs {
-			switch d.Kind {
-			case core.ChangeAdd:
-				plan.Adds++
-			case core.ChangeUpdate, core.ChangeReplace:
-				plan.Updates++
-			case core.ChangeDelete:
-				plan.Destroys++
-			case core.ChangeNoOp:
-				plan.NoOps++
-			}
-		}
+	if !plan.Filter(target) {
+		err := fmt.Errorf("no resource matches --target %q", target)
+		ui.Error(err.Error())
+		return err
 	}
 
 	// 7. Show plan summary
@@ -168,6 +187,7 @@ func runGrip(args []string, flags map[string]string) error {
 
 	fmt.Println()
 	ui.PlanSummary(plan.Adds, plan.Updates, plan.Destroys)
+	printBlocked(plan)
 
 	// 8. Confirmation prompt
 	if !autoApprove {
@@ -208,7 +228,7 @@ func runGrip(args []string, flags map[string]string) error {
 				s := ui.NewSpinner(fmt.Sprintf("  %supdating%s  %-50s", ui.GeckoMuted, ui.Reset, label))
 				s.Start()
 				spinners.Store(ev.id, s)
-			case core.StatusRunning:
+			case core.StatusRunning, core.StatusDestroyed:
 				if sv, ok := spinners.Load(ev.id); ok {
 					sv.(*ui.Spinner).Stop(true)
 					spinners.Delete(ev.id)
@@ -228,6 +248,10 @@ func runGrip(args []string, flags map[string]string) error {
 	})
 	close(eventCh)
 	<-renderDone
+	if applyResult == nil {
+		ui.Error(fmt.Sprintf("Apply could not start: %s", applyErr))
+		return applyErr
+	}
 
 	// Stop any dangling spinners (e.g. on partial failure)
 	spinners.Range(func(key, val interface{}) bool {
@@ -242,46 +266,40 @@ func runGrip(args []string, flags map[string]string) error {
 
 	// 10. Show results
 	succeeded := len(applyResult.Succeeded)
-	failed := len(applyResult.Failed)
+	failed := len(applyResult.Failures)
+	skipped := len(applyResult.Skipped)
 
-	if failed == 0 {
+	if applyErr == nil {
 		fmt.Printf("  %s🦎 Gripped!%s Applied %s%d change(s)%s in %s%.1fs%s\n\n",
 			ui.GeckoGreen+ui.Bold, ui.Reset,
 			ui.GeckoSuccess+ui.Bold, succeeded, ui.Reset,
 			ui.GeckoTeal+ui.Bold, elapsed.Seconds(), ui.Reset)
 	} else {
-		fmt.Printf("  %s⚠ Partial apply%s — %s%d succeeded%s, %s%d failed%s in %s%.1fs%s\n\n",
+		fmt.Printf("  %s⚠ Apply did not complete%s — %s%d succeeded%s, %s%d failed%s, %s%d skipped%s in %s%.1fs%s\n\n",
 			ui.GeckoWarning+ui.Bold, ui.Reset,
 			ui.GeckoSuccess, succeeded, ui.Reset,
 			ui.GeckoDanger, failed, ui.Reset,
+			ui.GeckoWarning, skipped, ui.Reset,
 			ui.GeckoTeal, elapsed.Seconds(), ui.Reset)
 	}
 
 	if succeeded > 0 {
 		ui.Header("Applied Resources")
-		ui.TableHeader("Resource", "Status", "Time")
 		for _, id := range applyResult.Succeeded {
-			rType, rName := splitResourceID(string(id))
-			ui.TableRow(fmt.Sprintf("%s.%s", rType, rName), ui.StatusTag("running"), "-")
+			ui.Success(resourceLabel(id))
 		}
 		fmt.Println()
 	}
 
-	if failed > 0 {
-		ui.Header("Failed Resources")
-		for _, id := range applyResult.Failed {
-			rType, rName := splitResourceID(string(id))
-			ui.Error(fmt.Sprintf("%s.%s failed to apply", rType, rName))
-		}
+	printApplyProblems(applyResult)
+
+	if applyErr != nil {
+		ui.Info("Fix the problems above and run 'gecko grip' again; resources already applied are left as they are.")
 		fmt.Println()
+		return applyErr
 	}
 
 	ui.Info("Run 'gecko bask' to view your infrastructure dashboard.")
-	ui.Info("Run 'gecko tail' to stream live logs.")
 	fmt.Println()
-
-	if applyErr != nil {
-		return applyErr
-	}
 	return nil
 }

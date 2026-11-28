@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/gecko-iac/gecko/internal/lang"
 	"github.com/gecko-iac/gecko/internal/ui"
@@ -24,16 +23,20 @@ exports named templates of spawn blocks that any .scute file can consume:
     replicas:  3
   end
 
-Sources can be local paths, HTTPS URLs, Gitea repos, GitHub repos, or the
-Gecko snack registry (snack:org/name@version).
+Sources can be local paths, HTTPS URLs, a file in any git repository
+(git+https://host/repo.git//path.snack@ref), or a registry you configure with
+GECKO_SNACK_REGISTRY (snack:org/name@version).
 
 Subcommands:
-  gecko snack add <source>    — fetch and cache a snack
-  gecko snack list            — list cached snacks
-  gecko snack update [name]   — refresh cached snacks
+  gecko snack add <source>    — fetch a remote snack and pin it in gecko.lock
+  gecko snack list            — list local and pinned snacks
+  gecko snack update <source> — re-fetch a pinned snack and move its pin
   gecko snack new <name>      — scaffold a new .snack file
   gecko snack info <source>   — show params, emits, and spawns
-  gecko snack verify [name]   — check snack integrity`,
+  gecko snack verify          — check snacks against gecko.lock
+
+Remote snacks are pinned by content hash in gecko.lock, which belongs in
+version control. Set GECKO_FROZEN_LOCK=1 in CI to refuse unpinned snacks.`,
 	Flags: []Flag{},
 	Run:   runSnackHelp,
 	Subcommands: map[string]*Command{
@@ -65,12 +68,12 @@ func runSnackHelp(args []string, flags map[string]string) error {
 	ui.PrintBannerSmall("snack")
 	fmt.Printf(`Snacks are reusable, parameterized infrastructure modules.
 
-  gecko snack add <source>    fetch and cache a snack
-  gecko snack list            list cached snacks
-  gecko snack update          refresh cached snacks
+  gecko snack add <source>    fetch a remote snack and pin it in gecko.lock
+  gecko snack list            list local and pinned snacks
+  gecko snack update <source> re-fetch a pinned snack and move its pin
   gecko snack new <name>      scaffold a new .snack file
   gecko snack info <source>   show params, emits, and spawns
-  gecko snack verify [name]   check snack integrity
+  gecko snack verify          check snacks against gecko.lock
 `)
 	fmt.Println()
 	return nil
@@ -80,20 +83,34 @@ func runSnackHelp(args []string, flags map[string]string) error {
 
 var snackAddCmd = &Command{
 	Name:  "add",
-	Short: "Fetch and cache a snack from a URL, Gitea repo, or registry",
+	Short: "Fetch a remote snack and pin it in gecko.lock",
 	Long: `gecko snack add <source>
 
-Fetches a .snack file and stores it in ~/.gecko/snacks/ for offline use.
+Fetches a .snack file, shows what it exports, and records its content hash in
+gecko.lock. From then on Gecko only accepts that exact content for the source
+until you run 'gecko snack update'. Commit gecko.lock.
+
 Sources:
-  ./path/to/module.snack             local file (always resolved fresh)
+  ./path/to/module.snack             local file (never pinned; it is your code)
   https://example.com/module.snack   direct HTTPS URL
-  gitea://host/owner/repo/file@ref   Gitea raw file
-  github://owner/repo/path@ref       GitHub raw file
-  snack:org/name@v1.0.0              Gecko snack registry`,
-	Flags: []Flag{
-		{Name: "force", Short: "f", Default: "false", Usage: "Re-fetch even if cached"},
-	},
-	Run: runSnackAdd,
+  git+https://host/repo.git//path/module.snack@v1.0.0
+                                     a file in any git repository (https, ssh or file)
+  snack:org/name@v1.0.0              the registry named by GECKO_SNACK_REGISTRY`,
+	Flags: []Flag{},
+	Run:   runSnackAdd,
+}
+
+// snackFetcher returns the fetcher for the project in the current directory.
+func snackFetcher() *lang.SnackFetcher {
+	cwd, _ := os.Getwd()
+	return &lang.SnackFetcher{CacheDir: lang.CacheDir(), LockPath: lang.LockPathFor(cwd)}
+}
+
+func shortHash(sum string) string {
+	if len(sum) > 12 {
+		return sum[:12]
+	}
+	return sum
 }
 
 func runSnackAdd(args []string, flags map[string]string) error {
@@ -105,14 +122,13 @@ func runSnackAdd(args []string, flags map[string]string) error {
 	}
 
 	source := args[0]
-	cacheDir := lang.CacheDir()
+	fetcher := snackFetcher()
 	cwd, _ := os.Getwd()
 
 	sp := ui.NewSpinner(fmt.Sprintf("Fetching %s", source))
 	sp.Start()
-
-	data, src, err := lang.FetchSnack(source, cwd, cacheDir)
-	sp.Stop(true)
+	data, src, err := fetcher.Fetch(source, cwd)
+	sp.Stop(err == nil)
 
 	if err != nil {
 		ui.Error(fmt.Sprintf("Failed to fetch snack: %v", err))
@@ -128,7 +144,17 @@ func runSnackAdd(args []string, flags map[string]string) error {
 		}
 	}
 
-	ui.Success(fmt.Sprintf("Snack cached from %s (%s)", src.Kind, source))
+	switch {
+	case src.Kind == "local":
+		ui.Success(fmt.Sprintf("%s is a local snack; local snacks are read directly and not pinned", source))
+	case src.Pinned:
+		ui.Success(fmt.Sprintf("Pinned %s", source))
+		ui.Label("sha256", src.SHA256)
+		ui.Label("Lock file", fetcher.LockPath)
+		ui.Indent("Review the snack before using it, then commit the lock file.")
+	default:
+		ui.Success(fmt.Sprintf("%s is already pinned and matches (sha256:%s)", source, shortHash(src.SHA256)))
+	}
 	fmt.Println()
 
 	if sf != nil && len(sf.Exports) > 0 {
@@ -160,55 +186,66 @@ func runSnackAdd(args []string, flags map[string]string) error {
 
 var snackListCmd = &Command{
 	Name:  "list",
-	Short: "List cached snack modules",
+	Short: "List local snacks and the remote snacks pinned in gecko.lock",
 	Flags: []Flag{},
 	Run:   runSnackList,
 }
 
-func runSnackList(args []string, flags map[string]string) error {
-	ui.PrintBannerSmall("snack list")
-	cacheDir := lang.CacheDir()
-	infos, err := lang.ListCachedSnacks(cacheDir)
-	if err != nil {
-		ui.Error(fmt.Sprintf("Cannot read snack cache: %v", err))
-		return err
-	}
-
-	// Also scan project directory for local .snack files
-	cwd, _ := os.Getwd()
-	var localSnacks []string
-	_ = filepath.Walk(cwd, func(path string, info os.FileInfo, err error) error {
-		if err != nil { return nil }
-		if !info.IsDir() && strings.HasSuffix(path, ".snack") {
-			rel, _ := filepath.Rel(cwd, path)
-			localSnacks = append(localSnacks, rel)
+// localSnackFiles returns the .snack files under dir, relative to it.
+func localSnackFiles(dir string) []string {
+	var out []string
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".gecko", "node_modules", "vendor":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".snack") {
+			if rel, err := filepath.Rel(dir, path); err == nil {
+				out = append(out, rel)
+			}
 		}
 		return nil
 	})
+	return out
+}
 
-	if len(localSnacks) > 0 {
-		ui.Header(fmt.Sprintf("Local Snacks (%d)", len(localSnacks)))
-		for _, f := range localSnacks {
-			fmt.Printf("  %s📦%s %s\n", ui.GeckoGreen, ui.Reset, f)
+func runSnackList(args []string, flags map[string]string) error {
+	ui.PrintBannerSmall("snack list")
+	fetcher := snackFetcher()
+	lock, err := lang.ReadLockFile(fetcher.LockPath)
+	if err != nil {
+		ui.Error(err.Error())
+		return err
+	}
+
+	cwd, _ := os.Getwd()
+	if local := localSnackFiles(cwd); len(local) > 0 {
+		ui.Header(fmt.Sprintf("Local Snacks (%d)", len(local)))
+		for _, f := range local {
+			fmt.Printf("  %s\n", f)
 		}
 		fmt.Println()
 	}
 
-	if len(infos) == 0 {
-		ui.Header("Cached Snacks")
-		ui.Indent("No snacks cached. Use: gecko snack add <source>")
+	ui.Header(fmt.Sprintf("Pinned Remote Snacks (%d)", len(lock.Snacks)))
+	if len(lock.Snacks) == 0 {
+		ui.Indent("None. Use: gecko snack add <source>")
 		fmt.Println()
 		return nil
 	}
-
-	ui.Header(fmt.Sprintf("Cached Snacks (%d)", len(infos)))
-	ui.TableHeader("Name", "Size", "Cached")
-	for _, info := range infos {
-		age := formatAge(time.Since(info.CachedAt))
-		ui.TableRow(info.Name, fmt.Sprintf("%d B", info.Size), age)
+	ui.TableHeader("Source", "sha256", "Size")
+	for _, source := range lock.Sources() {
+		e := lock.Snacks[source]
+		ui.TableRow(source, shortHash(e.SHA256), fmt.Sprintf("%d B", e.Size))
 	}
 	fmt.Println()
-	ui.Indent(fmt.Sprintf("Cache location: %s", filepath.Join(cacheDir, "snacks")))
+	ui.Indent(fmt.Sprintf("Lock file: %s", fetcher.LockPath))
 	fmt.Println()
 	return nil
 }
@@ -217,46 +254,66 @@ func runSnackList(args []string, flags map[string]string) error {
 
 var snackUpdateCmd = &Command{
 	Name:  "update",
-	Short: "Re-fetch cached remote snacks to get latest versions",
+	Short: "Re-fetch pinned snacks and move their pins in gecko.lock",
+	Long: `gecko snack update [source...]
+
+Re-fetches the named sources, or every source in gecko.lock with --all, and
+records the new content hash. This is the only command that changes an
+existing pin. Review the difference before committing gecko.lock.`,
 	Flags: []Flag{
-		{Name: "all", Short: "a", Default: "false", Usage: "Update all cached snacks"},
+		{Name: "all", Short: "a", Default: "false", Usage: "Update every pinned snack"},
 	},
 	Run: runSnackUpdate,
 }
 
 func runSnackUpdate(args []string, flags map[string]string) error {
 	ui.PrintBannerSmall("snack update")
-	cacheDir := lang.CacheDir()
-	snackDir := filepath.Join(cacheDir, "snacks")
-
-	entries, err := os.ReadDir(snackDir)
+	fetcher := snackFetcher()
+	lock, err := lang.ReadLockFile(fetcher.LockPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			ui.Info("No cached snacks to update.")
-			return nil
-		}
+		ui.Error(err.Error())
 		return err
 	}
 
-	updated := 0
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".snack") {
-			continue
+	sources := args
+	if len(sources) == 0 {
+		if !flagSet(flags, "all") {
+			ui.Error("Name the snack to update, or pass --all to update every pinned snack")
+			return fmt.Errorf("source required")
 		}
-		// Delete cached file to force re-fetch on next use
-		path := filepath.Join(snackDir, e.Name())
-		if err := os.Remove(path); err == nil {
-			fmt.Printf("  %s↺%s %s\n", ui.GeckoTeal+ui.Bold, ui.Reset, e.Name())
-			updated++
-		}
+		sources = lock.Sources()
+	}
+	if len(sources) == 0 {
+		ui.Info("No pinned snacks to update.")
+		return nil
 	}
 
-	fmt.Println()
-	if updated == 0 {
-		ui.Info("No cached remote snacks found.")
-	} else {
-		ui.Success(fmt.Sprintf("Cleared %d cached snack(s) — they will be re-fetched on next use.", updated))
+	fetcher.Update = true
+	cwd, _ := os.Getwd()
+	failed := 0
+	for _, source := range sources {
+		old, wasPinned := lock.Snacks[source]
+		if !wasPinned {
+			ui.Error(fmt.Sprintf("%s is not pinned in %s (use 'gecko snack add')", source, fetcher.LockPath))
+			failed++
+			continue
+		}
+		_, src, err := fetcher.Fetch(source, cwd)
+		switch {
+		case err != nil:
+			ui.Error(fmt.Sprintf("%s: %v", source, err))
+			failed++
+		case src.SHA256 == old.SHA256:
+			fmt.Printf("  = %s  unchanged (sha256:%s)\n", source, shortHash(old.SHA256))
+		default:
+			fmt.Printf("  ~ %s  sha256:%s -> sha256:%s\n", source, shortHash(old.SHA256), shortHash(src.SHA256))
+		}
 	}
+	fmt.Println()
+	if failed > 0 {
+		return fmt.Errorf("%d snack(s) could not be updated", failed)
+	}
+	ui.Success("Lock file is up to date. Review changed snacks before committing it.")
 	fmt.Println()
 	return nil
 }
@@ -323,10 +380,10 @@ func runSnackInfo(args []string, flags map[string]string) error {
 	}
 
 	source := args[0]
-	cacheDir := lang.CacheDir()
 	cwd, _ := os.Getwd()
 
-	data, src, err := lang.FetchSnack(source, cwd, cacheDir)
+	// Inspection does not pin: looking at a snack is not a decision to trust it.
+	data, src, err := lang.FetchSnack(source, cwd, lang.CacheDir())
 	if err != nil {
 		ui.Error(fmt.Sprintf("Cannot fetch snack: %v", err))
 		return err
@@ -398,59 +455,101 @@ func runSnackInfo(args []string, flags map[string]string) error {
 
 var snackVerifyCmd = &Command{
 	Name:  "verify",
-	Short: "Parse and validate .snack files to check they are well-formed",
-	Flags: []Flag{},
-	Run:   runSnackVerify,
+	Short: "Check that snacks are well-formed and that pinned snacks match gecko.lock",
+	Long: `gecko snack verify [file...]
+
+Parses the given .snack files (or every local .snack file) and checks each
+remote snack in gecko.lock against its pinned hash. With --fetch, pinned
+snacks are downloaded again and compared, which detects a source whose
+content has changed since it was pinned.`,
+	Flags: []Flag{
+		{Name: "fetch", Default: "false", Usage: "Download pinned snacks again and compare with the lock"},
+	},
+	Run: runSnackVerify,
 }
 
 func runSnackVerify(args []string, flags map[string]string) error {
 	ui.PrintBannerSmall("snack verify")
 
+	cwd, _ := os.Getwd()
 	sources := args
 	if len(sources) == 0 {
-		// Default: verify all local .snack files
-		cwd, _ := os.Getwd()
-		_ = filepath.Walk(cwd, func(path string, info os.FileInfo, err error) error {
-			if err != nil { return nil }
-			if !info.IsDir() && strings.HasSuffix(path, ".snack") {
-				sources = append(sources, path)
-			}
-			return nil
-		})
+		sources = localSnackFiles(cwd)
 	}
 
-	if len(sources) == 0 {
-		ui.Info("No .snack files found in current directory.")
-		return nil
+	bad := 0
+	fail := func(format string, a ...interface{}) {
+		fmt.Printf("  x "+format+"\n", a...)
+		bad++
+	}
+	pass := func(format string, a ...interface{}) {
+		fmt.Printf("  ok "+format+"\n", a...)
 	}
 
-	allOk := true
 	for _, source := range sources {
 		data, err := os.ReadFile(source)
 		if err != nil {
-			fmt.Printf("  %s✗%s %s — cannot read: %v\n", ui.GeckoDanger+ui.Bold, ui.Reset, source, err)
-			allOk = false
+			fail("%s: cannot read: %v", source, err)
 			continue
 		}
-		_, parseErrs := lang.ParseSnackFile(string(data), source)
-		if len(parseErrs) > 0 {
-			fmt.Printf("  %s✗%s %s\n", ui.GeckoDanger+ui.Bold, ui.Reset, source)
+		if _, parseErrs := lang.ParseSnackFile(string(data), source); len(parseErrs) > 0 {
+			fail("%s", source)
 			for _, e := range parseErrs {
 				fmt.Printf("      %s\n", e.Error())
 			}
-			allOk = false
-		} else {
-			fmt.Printf("  %s✓%s %s\n", ui.GeckoSuccess+ui.Bold, ui.Reset, source)
+			continue
+		}
+		pass("%s", source)
+	}
+
+	fetcher := snackFetcher()
+	lock, err := lang.ReadLockFile(fetcher.LockPath)
+	if err != nil {
+		ui.Error(err.Error())
+		return err
+	}
+	refetch := flagSet(flags, "fetch")
+	for _, source := range lock.Sources() {
+		entry := lock.Snacks[source]
+		if refetch {
+			// Bypass the cache: an empty cache directory forces a download,
+			// which Fetch compares with the pin.
+			tmp, err := os.MkdirTemp("", "gecko-verify-*")
+			if err != nil {
+				return err
+			}
+			fresh := &lang.SnackFetcher{CacheDir: tmp, LockPath: fetcher.LockPath}
+			_, _, ferr := fresh.Fetch(source, cwd)
+			_ = os.RemoveAll(tmp)
+			if ferr != nil {
+				fail("%s: %v", source, ferr)
+				continue
+			}
+			pass("%s  matches lock (sha256:%s)", source, shortHash(entry.SHA256))
+			continue
+		}
+		cached, err := fetcher.VerifyCached(entry)
+		switch {
+		case err != nil:
+			fail("%s: %v", source, err)
+		case cached:
+			pass("%s  cached copy matches lock (sha256:%s)", source, shortHash(entry.SHA256))
+		default:
+			fmt.Printf("  -  %s  not cached; it is fetched and checked on next use (or run with --fetch)\n", source)
 		}
 	}
 
-	fmt.Println()
-	if allOk {
-		ui.Success("All snacks are valid.")
-	} else {
-		ui.Error("Some snacks have errors.")
-		return fmt.Errorf("validation failed")
+	if len(sources) == 0 && len(lock.Snacks) == 0 {
+		ui.Info("No .snack files or pinned snacks found.")
+		return nil
 	}
+
+	fmt.Println()
+	if bad > 0 {
+		ui.Error(fmt.Sprintf("%d snack(s) failed verification.", bad))
+		return fmt.Errorf("verification failed")
+	}
+	ui.Success("All snacks verified.")
 	fmt.Println()
 	return nil
 }
@@ -529,19 +628,6 @@ end
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-func formatAge(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(d.Hours()))
-	default:
-		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
-	}
-}
 
 func tokenTypeStr(tt lang.TokenType) string {
 	switch tt {

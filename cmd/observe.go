@@ -3,13 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"strings"
+	"os"
+	"os/signal"
+	"sort"
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
 	"github.com/gecko-iac/gecko/internal/lang"
 	"github.com/gecko-iac/gecko/internal/ui"
-	fossprovider "github.com/gecko-iac/gecko/providers/foss"
 )
 
 // ─── gecko molt ───────────────────────────────────────────────────────────────
@@ -34,11 +35,14 @@ Protected resources will be skipped unless --force is used.`,
 }
 
 func runMolt(args []string, flags map[string]string) error {
-	ctx := context.Background()
+	// Ctrl-C stops the run between resources; what was already destroyed is
+	// saved to state first.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopSignals()
 
 	ui.PrintBannerSmall("molt")
 
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 	autoApprove := flagSet(flags, "auto-approve") || flagSet(flags, "y")
 	target := flagVal(flags, "target", "")
 
@@ -48,7 +52,7 @@ func runMolt(args []string, flags map[string]string) error {
 	// 1. Load project
 	spin := ui.NewSpinner("Loading Scute project")
 	spin.Start()
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
@@ -57,115 +61,51 @@ func runMolt(args []string, flags map[string]string) error {
 	spin.Stop(true)
 
 	// 2. Configure providers
+	if err := resolveHabitatSecrets(loaded, secretResolverFor(loaded)); err != nil {
+		return err
+	}
 	spin = ui.NewSpinner("Configuring providers")
 	spin.Start()
-	for _, hint := range loaded.ProviderHints {
-		lname := strings.ToLower(hint.Name)
-		switch lname {
-		case "proxmox":
-			p := fossprovider.NewProxmoxProvider(hint.Config)
-			if err := p.Configure(ctx, hint.Config); err != nil {
-				spin.Stop(false)
-				ui.Warn(fmt.Sprintf("Provider %q configure warning: %s (continuing)", hint.Name, err))
-				spin = ui.NewSpinner("Configuring providers")
-				spin.Start()
-			}
-			loaded.Stack.RegisterProvider(p)
-		case "fly":
-			p := fossprovider.NewFlyProvider(hint.Config)
-			if err := p.Configure(ctx, hint.Config); err != nil {
-				spin.Stop(false)
-				ui.Warn(fmt.Sprintf("Provider %q configure warning: %s (continuing)", hint.Name, err))
-				spin = ui.NewSpinner("Configuring providers")
-				spin.Start()
-			}
-			loaded.Stack.RegisterProvider(p)
-		case "openstack":
-			p := fossprovider.NewOpenStackProvider(hint.Config)
-			if err := p.Configure(ctx, hint.Config); err != nil {
-				spin.Stop(false)
-				ui.Warn(fmt.Sprintf("Provider %q configure warning: %s (continuing)", hint.Name, err))
-				spin = ui.NewSpinner("Configuring providers")
-				spin.Start()
-			}
-			loaded.Stack.RegisterProvider(p)
-		case "hostinger":
-			p := fossprovider.NewHostingerProvider(hint.Config)
-			if err := p.Configure(ctx, hint.Config); err != nil {
-				spin.Stop(false)
-				ui.Warn(fmt.Sprintf("Provider %q configure warning: %s (continuing)", hint.Name, err))
-				spin = ui.NewSpinner("Configuring providers")
-				spin.Start()
-			}
-			loaded.Stack.RegisterProvider(p)
-		case "ubicloud":
-			p := fossprovider.NewUbicloudProvider(hint.Config)
-			if err := p.Configure(ctx, hint.Config); err != nil {
-				spin.Stop(false)
-				ui.Warn(fmt.Sprintf("Provider %q configure warning: %s (continuing)", hint.Name, err))
-				spin = ui.NewSpinner("Configuring providers")
-				spin.Start()
-			}
-			loaded.Stack.RegisterProvider(p)
-		case "opennebula":
-			p := fossprovider.NewOpenNebulaProvider(hint.Config)
-			if err := p.Configure(ctx, hint.Config); err != nil {
-				spin.Stop(false)
-				ui.Warn(fmt.Sprintf("Provider %q configure warning: %s (continuing)", hint.Name, err))
-				spin = ui.NewSpinner("Configuring providers")
-				spin.Start()
-			}
-			loaded.Stack.RegisterProvider(p)
-		default:
-			spin.Stop(true)
-			ui.Warn(fmt.Sprintf("Unknown provider %q — skipping", hint.Name))
-			spin = ui.NewSpinner("Configuring providers")
-			spin.Start()
-		}
-	}
+	warnings := registerProviders(ctx, loaded)
 	spin.Stop(true)
+	for _, w := range warnings {
+		ui.Warn(w)
+	}
 
 	// 3. Load state backend
 	spin = ui.NewSpinner("Loading current state")
 	spin.Start()
-	stateBackend, _ := loadBackend(loaded)
-	spin.Stop(true)
-
-	// 4. Build destroy plan — all graph resources in reverse topological order
-	spin = ui.NewSpinner("Building destroy plan")
-	spin.Start()
-
-	nodes, err := loaded.Stack.Graph.TopologicalSort()
+	stateBackend, _, err := loadBackend(loaded)
 	if err != nil {
 		spin.Stop(false)
-		ui.Error(fmt.Sprintf("Dependency resolution failed: %s", err))
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
 		return err
 	}
+	spin.Stop(true)
 
-	// Reverse: destroy dependents before dependencies
-	for i, j := 0, len(nodes)-1; i < j; i, j = i+1, j-1 {
-		nodes[i], nodes[j] = nodes[j], nodes[i]
-	}
-
-	var diffs []*core.Diff
-	for _, node := range nodes {
-		if target != "" && string(node.ID) != target && !strings.HasSuffix(string(node.ID), "::"+target) {
-			continue
-		}
-		diffs = append(diffs, &core.Diff{
-			ResourceID: node.ID,
-			Kind:       core.ChangeDelete,
-		})
-	}
-
-	plan := &core.PlanResult{
-		StackName: loaded.Stack.Name,
-		Workspace: workspace,
-		Diffs:     diffs,
-		Destroys:  len(diffs),
-		CreatedAt: time.Now(),
+	// 4. Build the destroy plan from state, so resources whose declaration
+	// was already removed are destroyed too. Dependents go first.
+	spin = ui.NewSpinner("Building destroy plan")
+	spin.Start()
+	engine := core.NewEngine(loaded.Stack, stateBackend)
+	engine.SetForce(flagSet(flags, "force") || flagSet(flags, "f"))
+	plan, err := engine.PlanDestroy(ctx, target)
+	if err != nil {
+		spin.Stop(false)
+		ui.Error(fmt.Sprintf("Could not build the destroy plan: %s", err))
+		return err
 	}
 	spin.Stop(true)
+	diffs := plan.Diffs
+
+	if len(plan.Kept) > 0 {
+		fmt.Println()
+		ui.Header("Kept")
+		for _, k := range plan.Kept {
+			ui.Indent(fmt.Sprintf("%s (%s)", resourceLabel(k.ID), k.Reason))
+		}
+		ui.Indent("Use --force to destroy protected resources too.")
+	}
 
 	if len(diffs) == 0 {
 		fmt.Println()
@@ -184,9 +124,6 @@ func runMolt(args []string, flags map[string]string) error {
 	}
 	fmt.Println()
 	ui.PlanSummary(0, 0, len(diffs))
-
-	fmt.Printf("  %s%sProtected resources will be skipped.%s Use --force to override.\n\n",
-		ui.GeckoMuted, ui.Italic, ui.Reset)
 
 	// 6. Confirm
 	if !autoApprove {
@@ -207,9 +144,8 @@ func runMolt(args []string, flags map[string]string) error {
 	fmt.Println()
 
 	// 7. Apply destroy plan
-	engine := core.NewEngine(loaded.Stack, stateBackend)
 	applyStart := time.Now()
-	applyResult, _ := engine.Apply(ctx, plan, func(id core.ResourceID, status core.ResourceStatus) {
+	applyResult, applyErr := engine.Apply(ctx, plan, func(id core.ResourceID, status core.ResourceStatus) {
 		rType, rName := splitResourceID(string(id))
 		label := fmt.Sprintf("%s.%s", rType, rName)
 		if status == core.StatusPending {
@@ -220,33 +156,33 @@ func runMolt(args []string, flags map[string]string) error {
 		}
 	})
 
+	if applyResult == nil {
+		ui.Error(fmt.Sprintf("Destroy could not start: %s", applyErr))
+		return applyErr
+	}
 	elapsed := time.Since(applyStart)
 	fmt.Println()
 	ui.Divider()
 	fmt.Println()
 
 	succeeded := len(applyResult.Succeeded)
-	failed := len(applyResult.Failed)
 
-	if failed == 0 {
+	if applyErr == nil {
 		fmt.Printf("  %s💀 Molted.%s Destroyed %s%d resource(s)%s in %s%.1fs%s\n\n",
 			ui.GeckoDanger+ui.Bold, ui.Reset,
 			ui.GeckoSuccess+ui.Bold, succeeded, ui.Reset,
 			ui.GeckoTeal+ui.Bold, elapsed.Seconds(), ui.Reset)
-	} else {
-		fmt.Printf("  %s⚠ Partial destroy%s — %s%d succeeded%s, %s%d failed%s in %s%.1fs%s\n\n",
-			ui.GeckoWarning+ui.Bold, ui.Reset,
-			ui.GeckoSuccess, succeeded, ui.Reset,
-			ui.GeckoDanger, failed, ui.Reset,
-			ui.GeckoTeal, elapsed.Seconds(), ui.Reset)
-		for _, id := range applyResult.Failed {
-			rType, rName := splitResourceID(string(id))
-			ui.Error(fmt.Sprintf("%s.%s failed to destroy", rType, rName))
-		}
-		fmt.Println()
+		return nil
 	}
 
-	return nil
+	fmt.Printf("  %s⚠ Destroy did not complete%s — %s%d destroyed%s, %s%d failed%s, %s%d skipped%s in %s%.1fs%s\n\n",
+		ui.GeckoWarning+ui.Bold, ui.Reset,
+		ui.GeckoSuccess, succeeded, ui.Reset,
+		ui.GeckoDanger, len(applyResult.Failures), ui.Reset,
+		ui.GeckoWarning, len(applyResult.Skipped), ui.Reset,
+		ui.GeckoTeal, elapsed.Seconds(), ui.Reset)
+	printApplyProblems(applyResult)
+	return applyErr
 }
 
 // ─── gecko tail ───────────────────────────────────────────────────────────────
@@ -273,55 +209,8 @@ Supports filtering by resource, log level, and time range.`,
 }
 
 func runTail(args []string, flags map[string]string) error {
-	ui.PrintBannerSmall("tail")
-
-	resource := flagVal(flags, "resource", "all")
-	level := flagVal(flags, "level", "info")
-	since := flagVal(flags, "since", "5m")
-
-	ui.Label("Resource", resource)
-	ui.Label("Min Level", level)
-	ui.Label("Since", since)
-	ui.Divider()
-	fmt.Println()
-
-	fmt.Printf("  %s%s▸ Streaming logs — press Ctrl+C to stop%s\n\n",
-		ui.GeckoGreen, ui.Bold, ui.Reset)
-
-	// Simulate log stream
-	logEntries := []struct {
-		level, source, msg string
-	}{
-		{"INFO", "prometheus:pod/prometheus-0", "Prometheus server started on :9090"},
-		{"INFO", "grafana:pod/grafana-7d4f8b", "HTTP server listening on :3000"},
-		{"INFO", "api-server:pod/api-server-6c9b", "Connected to database"},
-		{"WARN", "prometheus:pod/prometheus-0", "Scrape target unreachable: node-exporter:9100"},
-		{"INFO", "api-server:pod/api-server-6c9b", "GET /api/v1/health 200 1.2ms"},
-		{"INFO", "api-server:pod/api-server-6c9b", "GET /api/v1/users 200 4.7ms"},
-		{"DEBUG", "grafana:pod/grafana-7d4f8b", "Dashboard loaded: node-exporter-full"},
-		{"INFO", "prometheus:pod/prometheus-0", "Scrape cycle complete: 42 targets"},
-		{"WARN", "api-server:pod/api-server-6c9b", "Rate limit approaching for client 10.0.0.5"},
-		{"ERROR", "api-server:pod/api-server-6c9b", "Failed to cache response: redis timeout after 30s"},
-		{"INFO", "prometheus:pod/prometheus-0", "Rule evaluation complete: 0 alerts firing"},
-		{"INFO", "grafana:pod/grafana-7d4f8b", "GET /d/xyz/overview 200 8.3ms"},
-	}
-
-	ticker := time.NewTicker(700 * time.Millisecond)
-	i := 0
-	for range ticker.C {
-		entry := logEntries[i%len(logEntries)]
-		ts := time.Now().Format("15:04:05.000")
-		ui.LogLine(ts, entry.level, entry.source, entry.msg)
-		i++
-		if i >= 20 {
-			ticker.Stop()
-			break
-		}
-	}
-
-	fmt.Printf("\n  %s%s(Stream ended — use --follow=true to continue)%s\n\n",
-		ui.GeckoMuted, ui.Italic, ui.Reset)
-	return nil
+	return notImplemented("tail",
+		"Use your provider's own log tooling for now.")
 }
 
 // ─── gecko lick ───────────────────────────────────────────────────────────────
@@ -345,68 +234,88 @@ Shows inputs, outputs, dependencies, drift status, and recent events.`,
 
 func runLick(args []string, flags map[string]string) error {
 	ui.PrintBannerSmall("lick")
-
-	resource := "proxmox:vm.web-01"
-	if len(args) > 0 {
-		resource = args[0]
+	if len(args) == 0 {
+		err := fmt.Errorf("a resource is required: gecko lick <type::name>")
+		ui.Error(err.Error())
+		return err
 	}
+	want := args[0]
 
-	fmt.Printf("  %s%s%s\n\n", ui.BrightWhite+ui.Bold, resource, ui.Reset)
+	t, err := openClutchTarget(flags, "")
+	if err != nil {
+		ui.Error(err.Error())
+		return err
+	}
+	st, err := t.load(context.Background())
+	if err != nil {
+		ui.Error(fmt.Sprintf("Cannot read state: %s", err))
+		return err
+	}
+	var matches []*core.ResourceState
+	for id, rs := range st.Resources {
+		// Accept type::name, the bare name, and the type.name form other
+		// commands print.
+		rType, rName := splitResourceID(string(id))
+		if string(id) == want || rName == want || rType+"."+rName == want {
+			matches = append(matches, rs)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		err := fmt.Errorf("no resource %q in the state of %s/%s. 'gecko clutch show' lists what is tracked", want, t.stack, t.workspace)
+		ui.Error(err.Error())
+		return err
+	case 1:
+	default:
+		err := fmt.Errorf("%q matches %d resources; use the full type::name", want, len(matches))
+		ui.Error(err.Error())
+		return err
+	}
+	rs := matches[0]
 
-	ui.Header("Identity")
-	ui.Label("Type", "proxmox:vm")
-	ui.Label("Name", "api-server")
-	ui.Label("Workspace", "dev")
-	ui.Label("External ID", "default/api-server")
-	ui.Label("Status", ui.StatusTag("running"))
-	ui.Label("Created", "2024-03-01 14:22:00 UTC")
-	ui.Label("Updated", "2024-03-09 08:15:42 UTC")
-
-	ui.Header("Inputs (Desired State)")
-	ui.Label("namespace", "default")
-	ui.Label("image", "api:v1.3.0")
-	ui.Label("replicas", "3")
-	ui.Label("resources.requests.cpu", "100m")
-	ui.Label("resources.requests.memory", "256Mi")
-	ui.Label("resources.limits.cpu", "500m")
-	ui.Label("resources.limits.memory", "512Mi")
-
-	ui.Header("Outputs (Actual State)")
-	ui.Label("ready_replicas", "3")
-	ui.Label("available_replicas", "3")
-	ui.Label("cluster_ip", "10.96.45.12")
-	ui.Label("endpoint", "http://api-server.default.svc:8080")
-	ui.Label("pod_selector", "app=api-server")
-
-	ui.Header("Dependencies")
-	fmt.Printf("  %s↳%s proxmox:network.vm-bridge\n", ui.GeckoGreen, ui.Reset)
-	fmt.Printf("  %s↳%s proxmox:storage.local-lvm\n", ui.GeckoGreen, ui.Reset)
+	ui.Header("Resource")
+	ui.Label("ID", string(rs.ID))
+	ui.Label("Status", string(rs.Status))
+	if rs.Error != "" {
+		ui.Label("Last error", rs.Error)
+	}
+	if rs.ExternalID != "" {
+		ui.Label("External ID", rs.ExternalID)
+	}
+	if rs.Protected {
+		ui.Label("Protected", "yes")
+	}
+	if !rs.CreatedAt.IsZero() {
+		ui.Label("Created", rs.CreatedAt.Local().Format(time.RFC1123))
+	}
+	if !rs.UpdatedAt.IsZero() {
+		ui.Label("Updated", rs.UpdatedAt.Local().Format(time.RFC1123))
+	}
+	for _, dep := range rs.DependsOn {
+		ui.Label("Depends on", string(dep))
+	}
 	fmt.Println()
 
-	ui.Header("Drift Detection")
-	fmt.Printf("  %s✓%s No drift detected — actual state matches declared configuration\n\n",
-		ui.GeckoSuccess+ui.Bold, ui.Reset)
-
-	ui.Header("Recent Events")
-	now := time.Now()
-	printEvent(now.Add(-2*time.Minute), "Normal", "ScalingReplicaSet", "Scaled up replica set api-server-6c9b to 3")
-	printEvent(now.Add(-5*time.Minute), "Normal", "Pulled", "Image api:v1.3.0 pulled successfully")
-	printEvent(now.Add(-5*time.Minute), "Normal", "Started", "Container api-server started")
-	printEvent(now.Add(-10*time.Minute), "Warning", "BackOff", "Back-off pulling image api:v1.2.9 (retrying)")
+	printValues := func(title string, values map[string]interface{}) {
+		if len(values) == 0 {
+			return
+		}
+		keys := make([]string, 0, len(values))
+		for k := range values {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		ui.Header(title)
+		for _, k := range keys {
+			ui.Label(k, fmt.Sprintf("%v", values[k]))
+		}
+		fmt.Println()
+	}
+	printValues("Inputs (as declared; secrets are shown as placeholders)", rs.Inputs)
+	printValues("Outputs (from the provider)", rs.Outputs)
+	ui.Info("This is the recorded state. Run 'gecko crawl --refresh' to compare it with the provider.")
 	fmt.Println()
-
 	return nil
-}
-
-func printEvent(ts time.Time, eventType, reason, msg string) {
-	color := ui.GeckoInfo
-	if eventType == "Warning" {
-		color = ui.GeckoWarning
-	}
-	fmt.Printf("  %s%s%s  %s%-20s%s  %s\n",
-		ui.GeckoMuted, ts.Format("15:04:05"), ui.Reset,
-		color+ui.Bold, reason, ui.Reset,
-		msg)
 }
 
 // ─── gecko bask ───────────────────────────────────────────────────────────────
@@ -432,18 +341,30 @@ func runBask(args []string, flags map[string]string) error {
 
 	ui.PrintBannerSmall("bask")
 
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 
 	// 1. Load project for name/workspace info
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		ui.Error(fmt.Sprintf("No Gecko project found: %s", err))
 		return err
 	}
 
 	// 2. Load state
-	stateBackend, backendType := loadBackend(loaded)
-	stackState, _ := stateBackend.Load(ctx, loaded.Stack.Name, workspace)
+	stateBackend, backendType, err := loadBackend(loaded)
+	if err != nil {
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
+		return err
+	}
+	stackState, err := stateBackend.Load(ctx, loaded.Stack.Name, workspace)
+	if err != nil {
+		ui.Error(fmt.Sprintf("Cannot read state: %s", err))
+		return err
+	}
+	if err := core.CheckStateOwner(stackState, loaded.Stack.Project); err != nil {
+		ui.Error(err.Error())
+		return err
+	}
 	if stackState == nil {
 		stackState = &core.StackState{Resources: make(map[core.ResourceID]*core.ResourceState)}
 	}

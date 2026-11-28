@@ -124,7 +124,7 @@ var tokenNames = map[TokenType]string{
 	AS: "as", ACROSS: "across", ITEM: "item", MARK: "mark",
 	CAMOUFLAGE: "camouflage", SIGNAL: "signal", NEEDS: "needs",
 	END: "end", WHEN: "when", UNLESS: "unless", ELSE: "else", PROTECTED: "protected",
-	STORE: "store",
+	STORE:       "store",
 	TYPE_STRING: "string", TYPE_NUMBER: "number", TYPE_BOOL: "bool",
 	TYPE_LIST: "list", TYPE_MAP: "map", TYPE_ANY: "any",
 	COLON: ":", PIPE: "|", AT: "@",

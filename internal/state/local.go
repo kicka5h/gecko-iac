@@ -1,6 +1,6 @@
 // Package state provides state backend implementations for Gecko.
-// The local backend stores state in JSON files under ~/.gecko/state/.
-// Remote backends (S3, GCS, etcd) can be implemented by satisfying core.StateBackend.
+// The local backend stores state as JSON files in a directory chosen per
+// project (see Open). Other backends satisfy core.StateBackend.
 package state
 
 import (
@@ -9,50 +9,44 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
+	"github.com/gecko-iac/gecko/internal/fsx"
 )
 
 // LocalBackend persists state to the local filesystem
 type LocalBackend struct {
 	baseDir string
-	mu      sync.Mutex
-	locks   map[string]string // key -> lockID
 }
 
-// NewLocalBackend creates a state backend rooted at baseDir
+// NewLocalBackend creates a state backend rooted at baseDir. The directory is
+// created on first write, so read-only commands leave no trace on disk.
 func NewLocalBackend(baseDir string) (*LocalBackend, error) {
-	if err := os.MkdirAll(baseDir, 0700); err != nil {
-		return nil, fmt.Errorf("failed to create state dir %s: %w", baseDir, err)
+	if baseDir == "" {
+		return nil, fmt.Errorf("state directory is empty")
 	}
-	return &LocalBackend{
-		baseDir: baseDir,
-		locks:   make(map[string]string),
-	}, nil
-}
-
-// DefaultLocalBackend returns a backend at ~/.gecko/state/
-func DefaultLocalBackend() (*LocalBackend, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(home, ".gecko", "state")
-	return NewLocalBackend(dir)
+	return &LocalBackend{baseDir: baseDir}, nil
 }
 
 func (b *LocalBackend) stateFile(stackName, workspace string) string {
-	return filepath.Join(b.baseDir, fmt.Sprintf("%s.%s.json", stackName, workspace))
+	return filepath.Join(b.baseDir, fileName(stackName, workspace))
 }
 
-func (b *LocalBackend) lockKey(stackName, workspace string) string {
-	return stackName + "." + workspace
+// checkNames validates both parts of a state key before they reach the
+// filesystem.
+func checkNames(stackName, workspace string) error {
+	if err := ValidateName("stack", stackName); err != nil {
+		return err
+	}
+	return ValidateName("workspace", workspace)
 }
 
 // Load reads state from disk
 func (b *LocalBackend) Load(_ context.Context, stackName, workspace string) (*core.StackState, error) {
+	if err := checkNames(stackName, workspace); err != nil {
+		return nil, err
+	}
 	path := b.stateFile(stackName, workspace)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -67,7 +61,8 @@ func (b *LocalBackend) Load(_ context.Context, stackName, workspace string) (*co
 	}
 	var state core.StackState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, fmt.Errorf("failed to parse state file %s: %w", path, err)
+		return nil, fmt.Errorf("state file %s is not valid JSON (%w).\n"+
+			"  Restore it from a backup or repair it by hand; Gecko will not continue with state it cannot read", path, err)
 	}
 	if state.Resources == nil {
 		state.Resources = make(map[core.ResourceID]*core.ResourceState)
@@ -77,28 +72,36 @@ func (b *LocalBackend) Load(_ context.Context, stackName, workspace string) (*co
 
 // Save writes state atomically to disk
 func (b *LocalBackend) Save(_ context.Context, stackName, workspace string, state *core.StackState) error {
+	if err := checkNames(stackName, workspace); err != nil {
+		return err
+	}
 	state.UpdatedAt = time.Now()
-	state.Version++
 
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal state: %w", err)
 	}
 
-	path := b.stateFile(stackName, workspace)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return fmt.Errorf("failed to write temp state file: %w", err)
+	if err := fsx.MkdirPrivate(b.baseDir); err != nil {
+		return fmt.Errorf("failed to create state dir %s: %w", b.baseDir, err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("failed to finalize state file: %w", err)
+	return writeAtomic(b.stateFile(stackName, workspace), data)
+}
+
+// writeAtomic replaces path with data so that a crash leaves either the old
+// file or the new one, never a partial write, readable only by its owner.
+func writeAtomic(path string, data []byte) error {
+	if err := fsx.WriteFileAtomic(path, data); err != nil {
+		return fmt.Errorf("failed to write state file %s: %w", path, err)
 	}
 	return nil
 }
 
 // Delete removes all state for a stack+workspace
 func (b *LocalBackend) Delete(_ context.Context, stackName, workspace string) error {
+	if err := checkNames(stackName, workspace); err != nil {
+		return err
+	}
 	path := b.stateFile(stackName, workspace)
 	err := os.Remove(path)
 	if os.IsNotExist(err) {
@@ -123,47 +126,6 @@ func (b *LocalBackend) List(_ context.Context) ([]string, error) {
 		}
 	}
 	return result, nil
-}
-
-// Lock acquires an advisory lock
-func (b *LocalBackend) Lock(_ context.Context, stackName, workspace string) (string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	key := b.lockKey(stackName, workspace)
-	if existing, locked := b.locks[key]; locked {
-		return "", fmt.Errorf("state is locked (lockID=%s). Another gecko process may be running", existing)
-	}
-
-	lockID := fmt.Sprintf("gecko-%d", time.Now().UnixNano())
-	b.locks[key] = lockID
-
-	// Write lock file to disk for cross-process locking
-	lockPath := b.stateFile(stackName, workspace) + ".lock"
-	lockData := fmt.Sprintf(`{"lockID":%q,"acquired":%q}`, lockID, time.Now().Format(time.RFC3339))
-	_ = os.WriteFile(lockPath, []byte(lockData), 0600)
-
-	return lockID, nil
-}
-
-// Unlock releases an advisory lock
-func (b *LocalBackend) Unlock(_ context.Context, stackName, workspace, lockID string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	key := b.lockKey(stackName, workspace)
-	existing, ok := b.locks[key]
-	if !ok {
-		return nil
-	}
-	if existing != lockID {
-		return fmt.Errorf("cannot unlock: lockID mismatch")
-	}
-
-	delete(b.locks, key)
-	lockPath := b.stateFile(stackName, workspace) + ".lock"
-	_ = os.Remove(lockPath)
-	return nil
 }
 
 // GetResourceCount returns the number of managed resources

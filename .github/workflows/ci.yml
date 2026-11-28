@@ -39,6 +39,21 @@ jobs:
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
 
+      # Providers are measured separately (#66). Everything else must stay
+      # above the floor; raise the number when coverage rises, never lower it
+      # to make a change pass.
+      - name: Coverage floor for core packages
+        env:
+          FLOOR: "60.0"
+        run: |
+          go test -coverprofile=core.out ./cmd/... ./internal/... > /dev/null
+          total=$(go tool cover -func=core.out | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "Core coverage: ${total}% (floor: ${FLOOR}%)"
+          awk -v t="$total" -v f="$FLOOR" 'BEGIN { exit (t + 0 < f + 0) ? 1 : 0 }' || {
+            echo "::error::Core coverage ${total}% is below the floor of ${FLOOR}%"
+            exit 1
+          }
+
       - name: Upload coverage
         uses: codecov/codecov-action@v4
         with:
@@ -80,6 +95,8 @@ jobs:
             goarch: arm64
           - goos: windows
             goarch: amd64
+          - goos: windows
+            goarch: arm64
 
     steps:
       - name: Checkout
@@ -103,3 +120,211 @@ jobs:
           EXT=""
           [ "$GOOS" = "windows" ] && EXT=".exe"
           go build -ldflags="-s -w" -o gecko-${{ matrix.goos }}-${{ matrix.goarch }}${EXT} .
+
+  # Run the test suite and an end-to-end smoke test natively on every
+  # operating system family Gecko supports, on both architectures.
+  platforms:
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows Server 2022, amd64
+            os: windows-2022
+          - name: Windows Server 2025, amd64
+            os: windows-2025
+          - name: Windows 11, arm64
+            os: windows-11-arm
+          - name: Linux, arm64
+            os: ubuntu-24.04-arm
+          - name: macOS, arm64
+            os: macos-latest
+
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build with the fake provider
+        shell: bash
+        run: |
+          EXT=""
+          [ "$RUNNER_OS" = "Windows" ] && EXT=".exe"
+          go build -tags geckotest -o "gecko-smoke${EXT}" .
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/smoke.ps1 ./gecko-smoke.exe
+
+      - name: Smoke test (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/smoke.ps1 ./gecko-smoke.exe
+
+      - name: Smoke test
+        if: runner.os != 'Windows'
+        run: sh scripts/smoke.sh ./gecko-smoke
+
+  # The Linux binary is static, so one build is run unchanged inside each
+  # distribution in the support matrix, including musl-based Alpine.
+  linux-distros:
+    name: Linux (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - debian:oldstable-slim
+          - debian:stable-slim
+          - rockylinux:8
+          - rockylinux:9
+          - almalinux:9
+          - fedora:latest
+          - opensuse/leap:15
+          - alpine:latest
+          - archlinux:latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build static binary with the fake provider
+        env:
+          CGO_ENABLED: "0"
+        run: go build -tags geckotest -o gecko-smoke .
+
+      - name: Smoke test in ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" \
+            sh /src/scripts/smoke.sh /src/gecko-smoke
+
+  # The S3 state backend against a real S3-compatible server.
+  s3-backend:
+    name: S3 backend (MinIO)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Start MinIO
+        run: |
+          # MinIO no longer publishes to Docker Hub; use a registry that
+          # still carries the image.
+          started=""
+          for image in quay.io/minio/minio:latest cgr.dev/chainguard/minio:latest; do
+            if docker run -d --name minio -p 9000:9000 \
+                -e MINIO_ROOT_USER=geckotest -e MINIO_ROOT_PASSWORD=geckotest-secret \
+                "$image" server /data; then
+              started="$image"
+              break
+            fi
+            docker rm -f minio >/dev/null 2>&1 || true
+          done
+          [ -n "$started" ] || { echo "no MinIO image could be started"; exit 1; }
+          echo "Using $started"
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:9000/minio/health/live && exit 0
+            sleep 1
+          done
+          docker logs minio
+          exit 1
+
+      - name: Test against MinIO
+        env:
+          GECKO_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          GECKO_TEST_S3_ACCESS_KEY: geckotest
+          GECKO_TEST_S3_SECRET_KEY: geckotest-secret
+        run: |
+          set -o pipefail
+          go test -run 'TestS3' -v ./internal/state | tee s3-test.log
+          grep -q -- '--- PASS: TestS3BackendAgainstARealServer' s3-test.log
+
+  # Build the release artifacts exactly as a release would, without
+  # publishing, and install each Linux package with its own package manager.
+  packages:
+    name: Packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Package managers need a version that starts with a digit, which the
+      # project's snapshot naming ("Amalosia-<tag>-dev") does not. Real
+      # releases take their version from the tag and are not affected.
+      - name: Use a package-safe snapshot version
+        run: |
+          sed 's/version_template: "Amalosia-{{ .Tag }}-dev"/version_template: "{{ incpatch .Version }}-dev"/' \
+            .goreleaser.yml > "$RUNNER_TEMP/goreleaser.yml"
+
+      - name: Build snapshot release
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: latest
+          args: release --snapshot --clean --skip=publish --config ${{ runner.temp }}/goreleaser.yml
+        env:
+          HOMEBREW_TAP_TOKEN: not-used-in-a-snapshot
+
+      - name: List artifacts
+        run: ls -l dist
+
+      - name: Every platform in the support matrix has an archive
+        run: |
+          for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64; do
+            ls dist/gecko_*_"$target".* >/dev/null || { echo "missing archive for $target"; exit 1; }
+          done
+
+      - name: Install the .deb on Debian
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:stable-slim sh -c \
+            'dpkg -i /dist/gecko_*_linux_amd64.deb && gecko --version && dpkg -r gecko && [ ! -e /usr/bin/gecko ]'
+
+      - name: Install the .rpm on Rocky Linux
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:9 sh -c \
+            'rpm -i /dist/gecko_*_linux_amd64.rpm && gecko --version && rpm -e gecko && [ ! -e /usr/bin/gecko ]'
+
+      - name: Install the .apk on Alpine
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" alpine:latest sh -c \
+            'apk add --allow-untrusted /dist/gecko_*_linux_amd64.apk && gecko --version && apk del gecko && [ ! -e /usr/bin/gecko ]'
+
+      - name: Install the package on Arch Linux
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" archlinux:latest sh -c \
+            'pacman -U --noconfirm /dist/gecko_*_linux_amd64.pkg.tar.zst && gecko --version && pacman -R --noconfirm gecko && [ ! -e /usr/bin/gecko ]'

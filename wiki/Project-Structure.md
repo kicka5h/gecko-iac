@@ -68,7 +68,7 @@ Reusable infra components live in `modules/`. See [Modules](Scute-Modules).
 State is stored per stack + workspace. With the default local backend:
 
 ```
-~/.gecko/state/<project>.<workspace>.json
+<project>/.gecko/state/<stack>.<workspace>.json
 ```
 
 To use a remote backend, set it in your `store` block:

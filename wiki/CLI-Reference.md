@@ -102,6 +102,8 @@ Flags:
 
 ## gecko tail
 
+> **Not implemented yet.** The command exits with an error instead of printing sample output.
+
 Stream live logs from a resource.
 
 ```bash
@@ -128,31 +130,92 @@ Flags:
 
 ## gecko hide
 
-Manage encrypted secrets.
+Manage this project's encrypted secrets.
 
 ```bash
-# Set a secret
-gecko hide set --key grafana.admin.password --value supersecret
+# Store a secret. The value comes from stdin or a hidden prompt.
+printf '%s' "$GRAFANA_PW" | gecko hide set grafana.admin.password
 
-# List all secrets
-gecko hide
+# Store a value that only applies in one workspace
+gecko hide set db.password --workspace prod
+
+# Print a secret (value only, so it can be piped)
+gecko hide get grafana.admin.password
+
+# List keys and scopes. Values are never listed.
+gecko hide list
 
 # Delete a secret
-gecko hide delete --key grafana.admin.password
+gecko hide delete grafana.admin.password
+
+# Change the store's passphrase
+gecko hide rekey
 ```
 
-Secrets are encrypted with AES-256-GCM and stored in `.gecko/secrets.enc`. Environment variable fallback: `GECKO_SECRET_<KEY>` (uppercase, dots become underscores).
+**Where secrets live.** Each project has its own store at
+`<project>/.gecko/secrets.gecko`, or at `$GECKO_SECRETS_FILE` if set. Stores
+are independent: each has its own passphrase and its own salt, so opening one
+project's secrets does not open another's. `gecko hatch` ignores the file in
+version control by default.
+
+**Scopes.** A secret is project-wide unless `--workspace` scopes it to one
+workspace. A workspace value overrides the project-wide value of the same key.
+
+**Passphrase.** Taken from `$GECKO_SECRETS_PASSPHRASE`, then the first line of
+the file named by `$GECKO_SECRETS_PASSPHRASE_FILE`, then a prompt. Without a
+terminal and without either variable, the command fails.
+
+**Format.** AES-256-GCM, with the key derived from the passphrase by
+PBKDF2-HMAC-SHA256 (600,000 iterations) and a random salt that changes on
+every save. The file carries a format version; stores in the original format
+are read and rewritten in the current one on the next change.
+
+**Environment fallback.** A key missing from the store is read from
+`GECKO_SECRET_<KEY>` (uppercase; dots and dashes become underscores).
 
 ## gecko clutch
 
-Manage workspaces.
+Manage the stacks, workspaces and state files of a project. See
+[State Backends](State-Backends) for the model.
+
+| Subcommand | What it does |
+|---|---|
+| `list` | List every state in the project with its resource count |
+| `show` | Show where the current state lives, its lineage, serial and resources |
+| `new <workspace>` | Create a workspace directory |
+| `select <workspace>` | Make a workspace the project default |
+| `remove <workspace>` | Delete a workspace's state (must be empty, or `--force`) |
+| `forget <type::name>` | Remove one resource from state without destroying it |
+| `pull` | Print the current state as JSON |
+| `push <file>` | Replace the current state from a file (`-` for stdin) |
+| `adopt` | Copy state from the old shared location into the project |
+| `unlock` | Release a lock left by a run that did not exit cleanly |
+
+Use `--stack` and `--workspace` to choose which state a subcommand acts on.
+
+## gecko snack
+
+Manage snack modules. Remote snacks are pinned by content hash in `gecko.lock`
+(see the Scute Language Reference).
 
 ```bash
-gecko clutch                           # list workspaces
-gecko clutch new --name production     # create workspace
-gecko clutch select production         # switch active workspace
-gecko crawl --workspace staging        # plan against specific workspace
+gecko snack add https://example.com/postgres.snack   # fetch, show exports, pin
+gecko snack list                                     # local snacks and pins
+gecko snack info ./modules/web.snack                 # params, spawns, emits (does not pin)
+gecko snack update https://example.com/postgres.snack   # accept new content for one source
+gecko snack update --all                             # re-fetch every pinned source
+gecko snack verify                                   # parse local snacks, check cached copies against the lock
+gecko snack verify --fetch                           # also download each pinned source again and compare
+gecko snack new web                                  # scaffold web.snack
 ```
+
+`gecko snack update` is the only command that changes an existing pin.
+`gecko snack verify` exits non-zero when anything fails, so it can gate CI.
+
+| Environment variable | Effect |
+|---|---|
+| `GECKO_FROZEN_LOCK=1` | A remote snack that is not in `gecko.lock` is an error |
+| `GECKO_SNACK_CACHE` | Directory for downloaded snacks |
 
 ## gecko cross
 

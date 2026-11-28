@@ -57,6 +57,16 @@ go test -race ./...        # with race detector
 go vet ./...
 ```
 
+## Formatting and linting
+
+CI fails on code that is not `gofmt`-formatted. Before pushing:
+
+```bash
+gofmt -l .        # lists files that need formatting; should print nothing
+gofmt -w .        # fixes them
+golangci-lint run # the same checks CI runs (configured in .golangci.yml)
+```
+
 ## Provider checklist
 
 Every new or updated provider must satisfy:

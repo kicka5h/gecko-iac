@@ -20,9 +20,6 @@ builds:
     goarch:
       - amd64
       - arm64
-    ignore:
-      - goos: windows
-        goarch: arm64
     ldflags:
       - -s -w
       - -X github.com/gecko-iac/gecko/cmd.Version={{.Version}}
@@ -39,6 +36,30 @@ archives:
     files:
       - LICENSE
       - scripts/install.sh
+
+# Native Linux packages. Gecko is one static binary with no dependencies, so
+# the same package installs on every release of a distribution family.
+nfpms:
+  - id: gecko
+    package_name: gecko
+    file_name_template: "gecko_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    ids:
+      - gecko
+    vendor: "Gecko IaC"
+    homepage: "https://gecko-iac.dev"
+    maintainer: "Gecko maintainers <bot@gecko-iac.dev>"
+    description: "FOSS-first Infrastructure as Code framework with the Scute language"
+    license: "Apache-2.0"
+    section: admin
+    formats:
+      - deb
+      - rpm
+      - apk
+      - archlinux
+    bindir: /usr/bin
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/gecko/LICENSE
 
 checksum:
   name_template: "gecko_{{ .Version }}_checksums.txt"

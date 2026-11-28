@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
+	"github.com/gecko-iac/gecko/internal/fsx"
 	"github.com/gecko-iac/gecko/internal/lang"
 	"github.com/gecko-iac/gecko/internal/state"
 	"github.com/gecko-iac/gecko/internal/ui"
@@ -25,7 +26,7 @@ and the current real-world state, showing exactly what would change.
 Like a gecko crawling cautiously before striking — survey the terrain before
 committing. No changes are made during a crawl.`,
 	Flags: []Flag{
-		{Name: "workspace", Short: "w", Default: "", Usage: "Target workspace (overrides gecko.json)"},
+		{Name: "workspace", Short: "w", Default: "", Usage: "Target workspace"},
 		{Name: "stack", Short: "s", Default: "", Usage: "Specific stack to plan"},
 		{Name: "target", Short: "t", Default: "", Usage: "Plan only this resource (type::name)"},
 		{Name: "save", Default: "false", Usage: "Save plan to .gecko/plans/ for later use with gecko grip"},
@@ -40,12 +41,16 @@ committing. No changes are made during a crawl.`,
 func runCrawl(args []string, flags map[string]string) error {
 	ctx := context.Background()
 
-	ui.PrintBannerSmall("crawl")
-
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 	target := flagVal(flags, "target", "")
 	showDiff := !flagSet(flags, "compact")
 	outputJSON := flagSet(flags, "json")
+	if outputJSON {
+		// Only the plan goes to stdout; progress and warnings go to stderr.
+		ui.SetOutput(os.Stderr)
+	}
+
+	ui.PrintBannerSmall("crawl")
 
 	if !outputJSON {
 		ui.Info(fmt.Sprintf("Planning workspace %s%q%s...", ui.GeckoTeal, workspace, ui.Reset))
@@ -58,15 +63,20 @@ func runCrawl(args []string, flags map[string]string) error {
 	// 1. Load project
 	spin := ui.NewSpinner("Loading Scute project")
 	spin.Start()
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
 		return err
 	}
 	spin.Stop(true)
+	notePinnedSnacks(loaded)
 
 	// 2. Instantiate and configure providers
+	secretResolver := secretResolverFor(loaded)
+	if err := resolveHabitatSecrets(loaded, secretResolver); err != nil {
+		return err
+	}
 	spin = ui.NewSpinner("Configuring providers")
 	spin.Start()
 	warnings := registerProviders(ctx, loaded)
@@ -78,8 +88,16 @@ func runCrawl(args []string, flags map[string]string) error {
 	// 3. Load state backend
 	spin = ui.NewSpinner("Loading current state")
 	spin.Start()
-	stateBackend, _ := loadBackend(loaded)
+	stateBackend, stateDesc, err := loadBackend(loaded)
+	if err != nil {
+		spin.Stop(false)
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
+		return err
+	}
 	spin.Stop(true)
+	if !outputJSON {
+		ui.Label("State", fmt.Sprintf("%s/%s in %s", loaded.Stack.Name, loaded.Stack.Workspace, stateDesc))
+	}
 
 	// 4. Create engine and run plan
 	spin = ui.NewSpinner("Computing resource dependency graph")
@@ -150,6 +168,12 @@ func runCrawl(args []string, flags map[string]string) error {
 		return err
 	}
 	spin.Stop(true)
+
+	if !plan.Filter(target) {
+		err := fmt.Errorf("no resource matches --target %q", target)
+		ui.Error(err.Error())
+		return err
+	}
 
 	// 5. Output results
 
@@ -228,6 +252,7 @@ func runCrawl(args []string, flags map[string]string) error {
 
 	// Summary
 	ui.PlanSummary(plan.Adds, plan.Updates, plan.Destroys)
+	printBlocked(plan)
 
 	fmt.Printf("  %s%sNote:%s Gecko will make the changes above when you run %sgecko grip%s\n\n",
 		ui.GeckoMuted, ui.Italic, ui.Reset,
@@ -242,7 +267,7 @@ func runCrawl(args []string, flags map[string]string) error {
 			planFile := filepath.Join(planDir, fmt.Sprintf("plan-%d.json", time.Now().Unix()))
 			data, err := json.MarshalIndent(plan, "", "  ")
 			if err == nil {
-				if err := os.WriteFile(planFile, data, 0600); err != nil {
+				if err := fsx.WriteFileAtomic(planFile, data); err != nil {
 					ui.Warn(fmt.Sprintf("Could not save plan: %s", err))
 				} else {
 					ui.Success(fmt.Sprintf("Plan saved to %s", planFile))
@@ -264,47 +289,25 @@ func splitResourceID(id string) (resourceType, name string) {
 	return id[:idx], id[idx+2:]
 }
 
-// emptyStateBackend is a no-op backend used when no real backend is available
-type emptyStateBackend struct{}
-
-func (e *emptyStateBackend) Load(_ context.Context, stackName, workspace string) (*core.StackState, error) {
-	return &core.StackState{
-		StackName: stackName,
-		Workspace: workspace,
-		Resources: make(map[core.ResourceID]*core.ResourceState),
-	}, nil
-}
-
-func (e *emptyStateBackend) Save(_ context.Context, _, _ string, _ *core.StackState) error {
-	return nil
-}
-
-func (e *emptyStateBackend) Delete(_ context.Context, _, _ string) error {
-	return nil
-}
-
-func (e *emptyStateBackend) List(_ context.Context) ([]string, error) {
-	return nil, nil
-}
-
-func (e *emptyStateBackend) Lock(_ context.Context, _, _ string) (string, error) {
-	return "noop-lock", nil
-}
-
-func (e *emptyStateBackend) Unlock(_ context.Context, _, _, _ string) error {
-	return nil
-}
-
-// loadBackend returns a state backend based on the store block in the loaded
-// stack, falling back to the default local backend, then an empty no-op backend.
-func loadBackend(loaded *lang.LoadedStack) (core.StateBackend, string) {
-	switch loaded.BackendType {
-	case "", "local":
-		if b, err := state.DefaultLocalBackend(); err == nil {
-			return b, "local"
+// loadBackend opens the state backend the project's store block asks for.
+// It returns an error instead of falling back to anything else: planning or
+// applying without the real state would treat existing resources as new.
+func loadBackend(loaded *lang.LoadedStack) (core.StateBackend, string, error) {
+	config := loaded.BackendConfig
+	// Credentials for a remote store may come from secret().
+	if core.ContainsSecret(config) {
+		resolved, err := core.ResolveSecrets(config, secretResolverFor(loaded))
+		if err != nil {
+			return nil, "", fmt.Errorf("store %q: %w", loaded.BackendType, err)
 		}
+		config = resolved.(map[string]interface{})
 	}
-	// Non-local backends are not yet implemented — fall through to empty.
-	// Future: wire s3, etcd, postgres backends here.
-	return &emptyStateBackend{}, loaded.BackendType
+	return state.Open(state.Options{
+		Type:       loaded.BackendType,
+		Config:     config,
+		ProjectDir: loaded.ProjectDir,
+		Project:    loaded.Stack.Project,
+		StackName:  loaded.Stack.Name,
+		Workspace:  loaded.Stack.Workspace,
+	})
 }

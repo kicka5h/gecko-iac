@@ -2,14 +2,62 @@ package ui
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
 	"time"
 )
 
+// out is where styled output goes. interactive says whether it is a terminal
+// a person is watching: only then are colors and animation used.
+var (
+	out         io.Writer = os.Stdout
+	interactive           = isTerminal(os.Stdout)
+)
+
+func init() {
+	// NO_COLOR (https://no-color.org) and TERM=dumb turn styling off, as
+	// does output that is piped or redirected.
+	if !interactive || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		DisableColor()
+		return
+	}
+	// A terminal that cannot be switched to process color codes gets none.
+	if !enableStyledOutput(os.Stdout) {
+		DisableColor()
+	}
+}
+
+// SetOutput sends all styled output to w. Commands that print
+// machine-readable data on stdout use it to move everything else to stderr.
+func SetOutput(w io.Writer) {
+	out = w
+	interactive = false
+	if f, ok := w.(*os.File); ok {
+		interactive = isTerminal(f) && enableStyledOutput(f)
+	}
+	if !interactive {
+		DisableColor()
+	}
+}
+
+// DisableColor removes every color and style code from subsequent output.
+func DisableColor() {
+	for _, code := range []*string{
+		&Reset, &Bold, &Dim, &Italic, &Underline,
+		&Black, &Red, &Green, &Yellow, &Blue, &Magenta, &Cyan, &White,
+		&BrightBlack, &BrightRed, &BrightGreen, &BrightYellow, &BrightBlue, &BrightMagenta, &BrightCyan, &BrightWhite,
+		&BgBlack, &BgGreen, &BgYellow, &BgBlue, &BgMagenta, &BgCyan,
+		&GeckoGreen, &GeckoTeal, &GeckoLime, &GeckoEarth, &GeckoShadow, &GeckoMuted, &GeckoDark,
+		&GeckoWarning, &GeckoDanger, &GeckoSuccess, &GeckoInfo, &BgGeckoGreen,
+	} {
+		*code = ""
+	}
+}
+
 // ANSI color codes
-const (
+var (
 	Reset     = "\033[0m"
 	Bold      = "\033[1m"
 	Dim       = "\033[2m"
@@ -74,67 +122,67 @@ const GeckoSmall = `🦎 gecko`
 
 // PrintBanner prints the full Gecko startup banner
 func PrintBanner() {
-	fmt.Println()
-	fmt.Printf("%s%s%s%s\n", Bold, GeckoGreen, GeckoAscii, Reset)
-	fmt.Printf("  %s%sInfrastructure as Code  •  FOSS-First  •  v0.1.0%s\n", GeckoMuted, Italic, Reset)
-	fmt.Printf("  %s──────────────────────────────────────────────────%s\n", GeckoShadow, Reset)
-	fmt.Println()
+	fmt.Fprintln(out)
+	fmt.Fprintf(out, "%s%s%s%s\n", Bold, GeckoGreen, GeckoAscii, Reset)
+	fmt.Fprintf(out, "  %s%sInfrastructure as Code  •  FOSS-First  •  v0.1.0%s\n", GeckoMuted, Italic, Reset)
+	fmt.Fprintf(out, "  %s──────────────────────────────────────────────────%s\n", GeckoShadow, Reset)
+	fmt.Fprintln(out)
 }
 
 // PrintBannerSmall prints a compact banner for subcommands
 func PrintBannerSmall(cmd string) {
-	fmt.Printf("\n  %s🦎 gecko%s %s%s%s\n", GeckoGreen+Bold, Reset, GeckoTeal, cmd, Reset)
-	fmt.Printf("  %s%s%s\n\n", GeckoShadow, strings.Repeat("─", 40), Reset)
+	fmt.Fprintf(out, "\n  %s🦎 gecko%s %s%s%s\n", GeckoGreen+Bold, Reset, GeckoTeal, cmd, Reset)
+	fmt.Fprintf(out, "  %s%s%s\n\n", GeckoShadow, strings.Repeat("─", 40), Reset)
 }
 
 // Success prints a success message
 func Success(msg string) {
-	fmt.Printf("  %s✓%s %s%s%s\n", GeckoSuccess+Bold, Reset, BrightWhite, msg, Reset)
+	fmt.Fprintf(out, "  %s✓%s %s%s%s\n", GeckoSuccess+Bold, Reset, BrightWhite, msg, Reset)
 }
 
 // Error prints an error message
 func Error(msg string) {
-	fmt.Printf("  %s✗%s %s%s%s\n", GeckoDanger+Bold, Reset, BrightWhite, msg, Reset)
+	fmt.Fprintf(out, "  %s✗%s %s%s%s\n", GeckoDanger+Bold, Reset, BrightWhite, msg, Reset)
 }
 
 // Warn prints a warning message
 func Warn(msg string) {
-	fmt.Printf("  %s⚠%s %s%s%s\n", GeckoWarning+Bold, Reset, BrightWhite, msg, Reset)
+	fmt.Fprintf(out, "  %s⚠%s %s%s%s\n", GeckoWarning+Bold, Reset, BrightWhite, msg, Reset)
 }
 
 // Info prints an info message
 func Info(msg string) {
-	fmt.Printf("  %s●%s %s%s%s\n", GeckoInfo+Bold, Reset, White, msg, Reset)
+	fmt.Fprintf(out, "  %s●%s %s%s%s\n", GeckoInfo+Bold, Reset, White, msg, Reset)
 }
 
 // Step prints a numbered step
 func Step(n int, total int, msg string) {
-	fmt.Printf("  %s[%d/%d]%s %s%s%s\n", GeckoMuted, n, total, Reset, BrightWhite, msg, Reset)
+	fmt.Fprintf(out, "  %s[%d/%d]%s %s%s%s\n", GeckoMuted, n, total, Reset, BrightWhite, msg, Reset)
 }
 
 // Indent prints an indented detail line
 func Indent(msg string) {
-	fmt.Printf("     %s%s%s\n", GeckoMuted, msg, Reset)
+	fmt.Fprintf(out, "     %s%s%s\n", GeckoMuted, msg, Reset)
 }
 
 // Header prints a section header
 func Header(title string) {
-	fmt.Printf("\n  %s%s%s %s%s%s\n", GeckoGreen, Bold, "▸", BrightWhite, title, Reset)
+	fmt.Fprintf(out, "\n  %s%s%s %s%s%s\n", GeckoGreen, Bold, "▸", BrightWhite, title, Reset)
 }
 
 // Divider prints a styled divider
 func Divider() {
-	fmt.Printf("  %s%s%s\n", GeckoShadow, strings.Repeat("─", 52), Reset)
+	fmt.Fprintf(out, "  %s%s%s\n", GeckoShadow, strings.Repeat("─", 52), Reset)
 }
 
 // Label prints a key:value pair
 func Label(key, value string) {
-	fmt.Printf("  %s%-20s%s %s%s%s\n", GeckoMuted, key, Reset, GeckoTeal, value, Reset)
+	fmt.Fprintf(out, "  %s%-20s%s %s%s%s\n", GeckoMuted, key, Reset, GeckoTeal, value, Reset)
 }
 
 // ResourceLine prints a resource change line (plan output)
 func ResourceLine(symbol, color, resourceType, name, detail string) {
-	fmt.Printf("  %s%s%s %-30s %s%s%s %s%s%s\n",
+	fmt.Fprintf(out, "  %s%s%s %-30s %s%s%s %s%s%s\n",
 		color+Bold, symbol, Reset,
 		BrightWhite+resourceType+"."+name+Reset,
 		GeckoMuted, detail, Reset,
@@ -144,7 +192,7 @@ func ResourceLine(symbol, color, resourceType, name, detail string) {
 
 // PlanAdd prints an addition in plan output
 func PlanAdd(resourceType, name string) {
-	fmt.Printf("  %s+%s %-40s %s(create)%s\n",
+	fmt.Fprintf(out, "  %s+%s %-40s %s(create)%s\n",
 		GeckoSuccess+Bold, Reset,
 		GeckoSuccess+resourceType+"."+name+Reset,
 		GeckoMuted, Reset)
@@ -152,7 +200,7 @@ func PlanAdd(resourceType, name string) {
 
 // PlanChange prints a change in plan output
 func PlanChange(resourceType, name string) {
-	fmt.Printf("  %s~%s %-40s %s(update in-place)%s\n",
+	fmt.Fprintf(out, "  %s~%s %-40s %s(update in-place)%s\n",
 		GeckoWarning+Bold, Reset,
 		GeckoWarning+resourceType+"."+name+Reset,
 		GeckoMuted, Reset)
@@ -160,7 +208,7 @@ func PlanChange(resourceType, name string) {
 
 // PlanDestroy prints a destruction in plan output
 func PlanDestroy(resourceType, name string) {
-	fmt.Printf("  %s-%s %-40s %s(destroy)%s\n",
+	fmt.Fprintf(out, "  %s-%s %-40s %s(destroy)%s\n",
 		GeckoDanger+Bold, Reset,
 		GeckoDanger+resourceType+"."+name+Reset,
 		GeckoMuted, Reset)
@@ -168,7 +216,7 @@ func PlanDestroy(resourceType, name string) {
 
 // PlanNoChange prints a no-change line
 func PlanNoChange(resourceType, name string) {
-	fmt.Printf("  %s≡%s %-40s %s(no changes)%s\n",
+	fmt.Fprintf(out, "  %s≡%s %-40s %s(no changes)%s\n",
 		GeckoMuted+Bold, Reset,
 		GeckoMuted+resourceType+"."+name+Reset,
 		GeckoMuted, Reset)
@@ -176,24 +224,24 @@ func PlanNoChange(resourceType, name string) {
 
 // PlanSummary prints the plan summary box
 func PlanSummary(adds, changes, destroys int) {
-	fmt.Println()
+	fmt.Fprintln(out)
 	Divider()
-	fmt.Printf("  %s%sPlan:%s ", Bold, BrightWhite, Reset)
+	fmt.Fprintf(out, "  %s%sPlan:%s ", Bold, BrightWhite, Reset)
 	if adds > 0 {
-		fmt.Printf("%s%s%d to create%s  ", GeckoSuccess, Bold, adds, Reset)
+		fmt.Fprintf(out, "%s%s%d to create%s  ", GeckoSuccess, Bold, adds, Reset)
 	}
 	if changes > 0 {
-		fmt.Printf("%s%s%d to change%s  ", GeckoWarning, Bold, changes, Reset)
+		fmt.Fprintf(out, "%s%s%d to change%s  ", GeckoWarning, Bold, changes, Reset)
 	}
 	if destroys > 0 {
-		fmt.Printf("%s%s%d to destroy%s", GeckoDanger, Bold, destroys, Reset)
+		fmt.Fprintf(out, "%s%s%d to destroy%s", GeckoDanger, Bold, destroys, Reset)
 	}
 	if adds == 0 && changes == 0 && destroys == 0 {
-		fmt.Printf("%s%sNo changes — infrastructure is up to date%s", GeckoMuted, Italic, Reset)
+		fmt.Fprintf(out, "%s%sNo changes — infrastructure is up to date%s", GeckoMuted, Italic, Reset)
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 	Divider()
-	fmt.Println()
+	fmt.Fprintln(out)
 }
 
 // Spinner is a simple terminal spinner
@@ -201,6 +249,8 @@ type Spinner struct {
 	frames []string
 	msg    string
 	done   chan struct{}
+	// running is true while the animation goroutine is active.
+	running bool
 }
 
 // NewSpinner creates a new gecko-themed spinner
@@ -214,6 +264,10 @@ func NewSpinner(msg string) *Spinner {
 
 // Start begins the spinner animation
 func (s *Spinner) Start() {
+	if !interactive {
+		return // no animation into a pipe or a log; Stop prints one line
+	}
+	s.running = true
 	go func() {
 		tick := time.NewTicker(120 * time.Millisecond)
 		defer tick.Stop()
@@ -224,7 +278,7 @@ func (s *Spinner) Start() {
 			case <-s.done:
 				return
 			case <-tick.C:
-				fmt.Printf("\r  %s%s%s %s%s%s  ",
+				fmt.Fprintf(out, "\r  %s%s%s %s%s%s  ",
 					GeckoGreen+Bold, dotFrames[i%len(dotFrames)], Reset,
 					GeckoMuted+Italic, s.msg, Reset)
 				i++
@@ -235,12 +289,17 @@ func (s *Spinner) Start() {
 
 // Stop stops the spinner
 func (s *Spinner) Stop(success bool) {
-	close(s.done)
-	time.Sleep(150 * time.Millisecond)
+	lead := "  "
+	if s.running {
+		s.running = false
+		close(s.done)
+		time.Sleep(150 * time.Millisecond)
+		lead = "\r  "
+	}
 	if success {
-		fmt.Printf("\r  %s✓%s %s%s%s\n", GeckoSuccess+Bold, Reset, BrightWhite, s.msg, Reset)
+		fmt.Fprintf(out, "%s%s✓%s %s%s%s\n", lead, GeckoSuccess+Bold, Reset, BrightWhite, s.msg, Reset)
 	} else {
-		fmt.Printf("\r  %s✗%s %s%s%s\n", GeckoDanger+Bold, Reset, BrightWhite, s.msg, Reset)
+		fmt.Fprintf(out, "%s%s✗%s %s%s%s\n", lead, GeckoDanger+Bold, Reset, BrightWhite, s.msg, Reset)
 	}
 }
 
@@ -252,47 +311,54 @@ func ProgressBar(current, total int, label string) {
 	if filled > width {
 		filled = width
 	}
+	if !interactive {
+		// A redrawn bar is noise in a log: report completion once.
+		if current == total {
+			fmt.Fprintf(out, "  %d/%d %s\n", current, total, strings.TrimSpace(label))
+		}
+		return
+	}
 	bar := strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
-	fmt.Printf("\r  %s%s%s %s%3d%%%s  %s",
+	fmt.Fprintf(out, "\r  %s%s%s %s%3d%%%s  %s",
 		GeckoGreen, bar, Reset,
 		GeckoTeal+Bold, int(pct*100), Reset,
 		GeckoMuted+label+Reset,
 	)
 	if current == total {
-		fmt.Println()
+		fmt.Fprintln(out)
 	}
 }
 
 // TableHeader prints a styled table header
 func TableHeader(cols ...string) {
-	fmt.Printf("  %s%s", GeckoShadow, Bold)
+	fmt.Fprintf(out, "  %s%s", GeckoShadow, Bold)
 	for i, col := range cols {
 		if i == 0 {
-			fmt.Printf("%-30s", col)
+			fmt.Fprintf(out, "%-30s", col)
 		} else {
-			fmt.Printf("  %-20s", col)
+			fmt.Fprintf(out, "  %-20s", col)
 		}
 	}
-	fmt.Printf("%s\n", Reset)
-	fmt.Printf("  %s%s%s\n", GeckoShadow, strings.Repeat("─", 72), Reset)
+	fmt.Fprintf(out, "%s\n", Reset)
+	fmt.Fprintf(out, "  %s%s%s\n", GeckoShadow, strings.Repeat("─", 72), Reset)
 }
 
 // TableRow prints a styled table row
 func TableRow(cols ...string) {
-	fmt.Printf("  ")
+	fmt.Fprintf(out, "  ")
 	for i, col := range cols {
 		if i == 0 {
-			fmt.Printf("%s%-30s%s", BrightWhite, col, Reset)
+			fmt.Fprintf(out, "%s%-30s%s", BrightWhite, col, Reset)
 		} else {
-			fmt.Printf("  %s%-20s%s", GeckoMuted, col, Reset)
+			fmt.Fprintf(out, "  %s%-20s%s", GeckoMuted, col, Reset)
 		}
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 }
 
 // Confirm asks the user for yes/no confirmation
 func Confirm(msg string) bool {
-	fmt.Printf("\n  %s%s?%s %s%s%s %s[y/N]%s ", GeckoWarning, Bold, Reset, BrightWhite, msg, Reset, GeckoMuted, Reset)
+	fmt.Fprintf(out, "\n  %s%s?%s %s%s%s %s[y/N]%s ", GeckoWarning, Bold, Reset, BrightWhite, msg, Reset, GeckoMuted, Reset)
 	var response string
 	_, _ = fmt.Scanln(&response)
 	response = strings.ToLower(strings.TrimSpace(response))
@@ -339,7 +405,7 @@ func LogLine(ts, level, source, msg string) {
 	default:
 		levelColor = GeckoMuted
 	}
-	fmt.Printf("  %s%s%s  %s%s%-5s%s  %s%-20s%s  %s\n",
+	fmt.Fprintf(out, "  %s%s%s  %s%s%-5s%s  %s%-20s%s  %s\n",
 		GeckoShadow, ts, Reset,
 		levelColor+Bold, "[", level, "]"+Reset,
 		GeckoTeal, source, Reset,

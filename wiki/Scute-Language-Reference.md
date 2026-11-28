@@ -18,6 +18,25 @@ signal      — stack outputs
 
 ---
 
+## Order and files
+
+Scute is declarative. Blocks may appear in any order, and a workspace may be
+split across any number of `.scute` files in its directory: they are read as
+one program, so a mark, camouflage value or resource declared in one file can
+be used in another. Gecko evaluates each block after the blocks it refers to.
+
+Two rules follow from that:
+
+- Every `mark`, `signal`, `habitat` and resource name must be unique in the
+  workspace. Resource names are unique across types, because a resource is
+  referred to by name alone (`@name`).
+- Blocks that refer to each other in a cycle are an error.
+
+Names may contain `-`, so `replicas-1` is one name. For subtraction, put
+spaces around the operator: `replicas - 1`.
+
+---
+
 ## territory
 
 Declares the stack name and active workspace.
@@ -34,35 +53,51 @@ The `workspace` value is also available as the built-in variable `workspace` thr
 
 ## store — state backend
 
-Declares where Gecko stores state. Replaces the `backend` key in `gecko.json`.
+Declares where Gecko stores state. See [State Backends](State-Backends) for
+every field.
 
 ```scute
-# Local disk (default)
+# Local disk (default): <project>/.gecko/state/
 store "local"
 end
 
-# S3-compatible (MinIO, AWS S3, Cloudflare R2)
-store "s3"
-  endpoint:   "https://minio.local:9000"
-  bucket:     "gecko-state"
-  prefix:     "my-homelab/"
-  access_key: env("MINIO_ACCESS_KEY")
-  secret_key: env("MINIO_SECRET_KEY")
+# Local disk, somewhere else
+store "local"
+  path: "/srv/gecko-state/customer-a"
 end
 
-# PostgreSQL
-store "postgres"
-  connection_string: env("GECKO_STATE_DSN")
-  table:             "gecko_state"
+# S3-compatible object storage
+store "s3"
+  endpoint:   "https://minio.example.internal:9000"
+  bucket:     "gecko-state"
+  access_key: secret("state.s3.access")
+  secret_key: secret("state.s3.secret")
+end
+
+# Any HTTP service
+store "http"
+  address:      "https://state.example.internal/{project}/{stack}/{workspace}"
+  lock_address: "https://state.example.internal/{project}/{stack}/{workspace}/lock"
+  headers:
+    Authorization: secret("state.token")
+  end
+end
+
+# A program you supply
+store "command"
+  program: "./scripts/gecko-state"
 end
 ```
 
 | Type | Description |
 |---|---|
-| `local` | Files at `~/.gecko/state/` |
-| `s3` | S3-compatible object storage |
-| `etcd` | etcd key-value store |
-| `postgres` | PostgreSQL table |
+| `local` | JSON files in the project, or at `path` |
+| `s3` | Any S3-compatible object store (MinIO, Ceph, AWS S3, ...) |
+| `http` | Any HTTP service that can GET, PUT and lock a document |
+| `command` | A program you supply; reaches any storage |
+
+Naming a store type that is not implemented is an error. `GECKO_STORE_TYPE`
+and `GECKO_STORE_<FIELD>` override the block from the environment.
 
 ---
 
@@ -112,6 +147,20 @@ GECKO_VAR_BASE_DOMAIN=prod.example.com gecko grip
 | `list` | `[1, 2, 3]` |
 | `map` | `{key: "value"}` |
 
+### Values and precedence
+
+A mark takes its value from, in order:
+
+1. `--var name=value` on the command line (repeat the flag for several marks);
+2. the environment variable `GECKO_VAR_<NAME>`;
+3. its default.
+
+A mark with none of the three is an error. The value must match the declared
+type: `mark replicas number: "three"` is rejected, and so is
+`--var replicas=three`. A string that reads as a number or boolean is accepted
+for those types, because `env()` returns strings. Lists and maps are passed as
+JSON: `--var teams='["a","b"]'`. A `--var` that names no mark is an error.
+
 ---
 
 ## camouflage — computed locals
@@ -145,17 +194,29 @@ spawn "proxmox:vm" as "web-server"
 end
 ```
 
-### spawn! — force replace
+### spawn! — protected resource
 
-Use `spawn!` to force destruction and recreation on any change (instead of in-place update):
+`spawn!` protects a resource from being destroyed:
 
 ```scute
-spawn! "fly:secret" as "app-config"
-  app:   "my-app"
-  key:   "DATABASE_URL"
-  value: secret("db.url")
+spawn! "proxmox:vm" as "db"
+  node:   "pve"
+  memory: 8192
 end
 ```
+
+A protected resource can still be updated in place. Gecko refuses to:
+
+- destroy it with `gecko molt` (it is listed as kept, along with everything it
+  depends on);
+- destroy it because its `spawn!` block was removed from the configuration;
+- replace it, when a change can only be made by destroying and recreating it.
+
+`gecko crawl` shows such changes as refused before anything runs.
+
+To lift protection, change `spawn!` to `spawn` and run `gecko grip`; the flag
+is updated even when nothing else changed. `gecko molt --force` destroys
+protected resources without that step.
 
 ### needs — dependency
 
@@ -188,6 +249,15 @@ end
 ```
 
 `@name` alone refers to the resource ID itself (useful in `needs:`).
+
+Gecko fills references in when it plans and applies:
+
+- A reference to a field the other resource declares (`@ns.name`) is resolved
+  while planning, so the plan shows the real value.
+- A reference to something only the provider knows (an assigned address, an
+  ID) is resolved during apply, after the other resource exists.
+- If the other resource has no such field or output, the resource that refers
+  to it fails and nothing is sent to its provider.
 
 ---
 
@@ -253,18 +323,176 @@ across services as item
 end
 ```
 
+### How instances are named
+
+Each instance is named after its item, not its position:
+
+| `across` over | Instance names |
+|---|---|
+| `["backend", "data"]` | `team-backend`, `team-data` |
+| `1..3` | `worker-1`, `worker-2`, `worker-3` |
+| a map | one per key, in sorted key order: `vm-db`, `vm-web` |
+| a list of maps | the `key` or `name` field of each map |
+
+Because the name comes from the item, adding or removing an item leaves the
+other instances untouched. Items must be usable in a name (letters, digits,
+`-`, `_`, `.`), and two items that produce the same name are an error.
+
 ---
+
+
+## snack — reusable modules
+
+A `.snack` file exports parameterized bundles of `spawn` blocks. A `.scute`
+file instantiates one with `snack`:
+
+```
+snack "monitoring" from "./modules/monitoring.snack"
+  namespace: "observability"
+  replicas:  3
+end
+
+signal "prometheus_url"
+  value: monitoring.endpoint
+end
+```
+
+The first string is the alias. Resources the snack declares are named
+`<alias>-<name>`, and its `emit` values are read as `<alias>.<emit>`.
+
+By default the alias also selects the export of the same name (or the only
+export in the file). To instantiate one export more than once, name it:
+
+```
+snack "mon-eu" from "./modules/monitoring.snack" export "monitoring"
+  namespace: "eu"
+end
+
+snack "mon-us" from "./modules/monitoring.snack" export "monitoring"
+  namespace: "us"
+end
+```
+
+Each alias may be used once per file.
+
+### What a snack can see
+
+A snack is isolated from the file that imports it:
+
+- It sees its declared `param` values and `workspace`. It cannot read the
+  importer's `mark`, `camouflage` or resources. Pass what it needs as params.
+- Setting a param the export does not declare is an error, and so is leaving
+  out a param that has no default.
+- Errors inside a snack are reported with the snack's file and line.
+
+Reading from the machine (`env()`, `file()`, `secret()`) depends on where the
+snack came from:
+
+| Source | `env()` / `secret()` | `file()` |
+|---|---|---|
+| Local path | allowed | only inside the snack's own directory |
+| Anything fetched over the network | denied | denied |
+
+To let a remote snack use one of these, grant it by name in the import:
+
+```
+snack "db" from "https://example.com/postgres.snack"
+  grant: ["env", "secret"]
+end
+```
+
+`grant` is reserved and is not passed to the snack as a param. With
+`grant: ["file"]`, a remote snack may read files inside the importing file's
+directory.
+
+### Where snacks come from
+
+Gecko does not assume any hosting service. A snack source is one of:
+
+| Source | Example |
+|---|---|
+| A local file | `./modules/web.snack` |
+| Any HTTPS URL | `https://git.example.internal/infra/snacks/raw/v1.2.0/web.snack` |
+| A file in any git repository | `git+https://git.example.internal/infra/snacks.git//web.snack@v1.2.0` |
+| | `git+ssh://git@git.example.internal/infra/snacks.git//web.snack@v1.2.0` |
+| A registry you configure | `snack:acme/web@v1.2.0` |
+
+- Git sources use the `git` program on your machine, so whatever
+  authentication git is set up with (SSH keys, credential helpers) works. The
+  part after `//` is the file inside the repository and `@ref` is a branch or
+  tag; without it the default branch is used.
+- `snack:org/name@version` resolves against `GECKO_SNACK_REGISTRY`, which is
+  an HTTPS base URL or a directory laid out as `<org>/<name>/<version>.snack`.
+  There is no built-in registry, and without the variable `snack:` sources are
+  an error.
+- The `github://` and `gitea://` shortcuts were removed. The error message
+  shows the equivalent `git+https://` source.
+
+### Remote snacks are pinned
+
+A remote snack is code that runs with your credentials, so Gecko pins it. The
+first time a project uses a remote source, its SHA-256 is written to
+`gecko.lock` in the project root. After that, only content with that hash is
+accepted for the source:
+
+```json
+{
+  "version": 1,
+  "snacks": {
+    "https://example.com/postgres.snack": {
+      "url": "https://example.com/postgres.snack",
+      "sha256": "9f2c...",
+      "size": 1840
+    }
+  }
+}
+```
+
+- Commit `gecko.lock`. Everyone on the project, and CI, then evaluates the
+  same snack code.
+- If a source later serves different content, including under the same tag,
+  evaluation stops with both hashes. `gecko snack update <source>` is the only
+  way to accept the new content.
+- Set `GECKO_FROZEN_LOCK=1` in CI. A remote snack that is not already in the
+  lock file is then an error instead of being trusted on first sight.
+- Plain `http://` is refused. A snack larger than 1 MiB is rejected.
+- Downloads are cached by content hash in the user cache directory
+  (`~/.cache/gecko/snacks` on Linux, `%LocalAppData%\gecko\snacks` on
+  Windows, or `$GECKO_SNACK_CACHE`), so a pinned project evaluates offline.
+  Deleting the cache is always safe.
+
+Local snacks are not pinned: they are files in your repository and are
+versioned with it.
 
 ## secret()
 
-Reference an encrypted secret managed by `gecko hide`:
+Reference a secret managed by `gecko hide`:
 
 ```scute
+habitat "proxmox"
+  token: secret("proxmox.api.token")
+end
+
+spawn "proxmox:vm" as "db"
   password: secret("db.password")
-  api_key:  secret("stripe.api_key")
+  dsn:      "postgres://app:#{secret("db.password")}@db/app"
+end
 ```
 
-Falls back to the environment variable `GECKO_SECRET_<KEY>` (uppercased, dots replaced with underscores).
+Secrets are looked up in the project's store for the current workspace, then
+project-wide, then in the environment variable `GECKO_SECRET_<KEY>`
+(uppercase; dots and dashes become underscores). A project with no store file
+uses the environment only, which suits CI.
+
+How secrets are handled:
+
+- The value is fetched only when Gecko calls the provider. Plans and the
+  state file keep a placeholder, so no secret value is written to disk.
+- A secret that cannot be found stops the resource (or the habitat) before
+  anything is sent to the provider.
+- Because state holds a placeholder, changing a secret's value alone does not
+  show up as a change in `gecko crawl`. Change another field, or replace the
+  resource, to push a rotated secret.
 
 ---
 

@@ -1,0 +1,12 @@
+# golangci-lint configuration (v1 format, as installed by the CI action).
+# The default linters stay on; formatting is checked as well so unformatted
+# code cannot be merged.
+linters:
+  enable:
+    - gofmt
+    - goimports
+
+issues:
+  # Report every finding instead of the first few per linter.
+  max-issues-per-linter: 0
+  max-same-issues: 0

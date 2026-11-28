@@ -151,10 +151,23 @@ func (p *Parser) parseSnackImport() *SnackImport {
 		}
 	}
 
+	// optional: export "name" — which export of the file to instantiate.
+	// Lets one export be instantiated several times under different aliases.
+	if p.check(EXPORT) {
+		p.advance()
+		if p.check(STRING) {
+			si.Export = p.advance().Literal
+		} else if p.check(IDENT) {
+			si.Export = p.advance().Literal
+		} else {
+			p.errorf(p.cur(), "expected an export name after 'export'")
+		}
+	}
+
 	// optional parameter overrides: ... end
 	p.skipNL()
 	for !p.check(END) && !p.check(EOF) {
-		if p.check(IDENT) {
+		if p.checkFieldKey() {
 			f := p.parseField()
 			if f != nil {
 				si.Params = append(si.Params, f)
@@ -168,7 +181,7 @@ func (p *Parser) parseSnackImport() *SnackImport {
 	}
 	// end is optional if no params were given (single-line snack import)
 	if p.check(END) {
-		p.advance()
+		si.EndLine = p.advance().Line
 	}
 	return si
 }
