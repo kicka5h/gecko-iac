@@ -20,7 +20,46 @@ func ParseFile(src, filename string) (*Program, []error) {
 	tokens, lexErrs := l.Tokenize()
 	p := &Parser{tokens: filterTokens(tokens), file: filename}
 	prog := p.parseProgram()
+	if prog != nil {
+		prog.Comments = collectComments(src, tokens)
+	}
 	return prog, append(lexErrs, p.errors...)
+}
+
+// collectComments records each comment together with the code around it.
+func collectComments(src string, tokens []Token) []Comment {
+	lines := strings.Split(src, "\n")
+	isCode := func(t Token) bool { return t.Type != COMMENT && t.Type != NEWLINE && t.Type != EOF }
+
+	var out []Comment
+	prevLine := 0
+	for i, t := range tokens {
+		if isCode(t) {
+			prevLine = t.Line
+			continue
+		}
+		if t.Type != COMMENT {
+			continue
+		}
+		c := Comment{Text: t.Literal, Line: t.Line, PrevLine: prevLine}
+		if t.Line-1 < len(lines) {
+			lineText := lines[t.Line-1]
+			if t.Col-1 <= len(lineText) && t.Col >= 1 {
+				c.OwnLine = strings.TrimSpace(lineText[:t.Col-1]) == ""
+				rest := strings.TrimSpace(lineText[t.Col-1:])
+				c.Block = strings.HasPrefix(rest, "/*")
+			}
+		}
+		for _, next := range tokens[i+1:] {
+			if isCode(next) {
+				c.NextLine = next.Line
+				c.NextIsEnd = next.Type == END
+				break
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // filterTokens removes comments but keeps newlines (they're structurally significant)
@@ -174,7 +213,7 @@ func (p *Parser) parseTerritory() *TerritoryBlock {
 	} else if p.check(IDENT) {
 		b.Name = p.advance().Literal
 	}
-	b.Fields = p.parseFieldsUntilEnd()
+	b.Fields, b.EndLine = p.parseFieldsUntilEnd()
 	return b
 }
 
@@ -186,7 +225,7 @@ func (p *Parser) parseHabitat() *HabitatBlock {
 	} else if p.check(IDENT) {
 		b.Name = p.advance().Literal
 	}
-	b.Fields = p.parseFieldsUntilEnd()
+	b.Fields, b.EndLine = p.parseFieldsUntilEnd()
 	return b
 }
 
@@ -252,7 +291,8 @@ func (p *Parser) parseSpawn(protected bool) *SpawnBlock {
 		}
 		p.skipNL()
 	}
-	p.expect(END)
+	end, _ := p.expect(END)
+	b.EndLine = end.Line
 	return b
 }
 
@@ -277,7 +317,7 @@ func (p *Parser) parseMark() *MarkDecl {
 func (p *Parser) parseCamouflage() *CamouflageBlock {
 	tok := p.advance() // camouflage
 	b := &CamouflageBlock{Pos: p.posOf(tok)}
-	b.Fields = p.parseFieldsUntilEnd()
+	b.Fields, b.EndLine = p.parseFieldsUntilEnd()
 	return b
 }
 
@@ -316,7 +356,8 @@ func (p *Parser) parseSignal() *SignalBlock {
 		}
 		p.skipNL()
 	}
-	p.expect(END)
+	end, _ := p.expect(END)
+	b.EndLine = end.Line
 	return b
 }
 
@@ -328,14 +369,14 @@ func (p *Parser) parseStore() *StoreBlock {
 	} else if p.check(IDENT) {
 		b.Type = p.advance().Literal
 	}
-	b.Fields = p.parseFieldsUntilEnd()
+	b.Fields, b.EndLine = p.parseFieldsUntilEnd()
 	return b
 }
 
 // ─── Field Parsing ────────────────────────────────────────────────────────────
 
 // parseFieldsUntilEnd reads key: value fields until 'end'
-func (p *Parser) parseFieldsUntilEnd() []*Field {
+func (p *Parser) parseFieldsUntilEnd() ([]*Field, int) {
 	var fields []*Field
 	p.skipNL()
 	for !p.check(END) && !p.check(EOF) {
@@ -351,8 +392,8 @@ func (p *Parser) parseFieldsUntilEnd() []*Field {
 		}
 		p.skipNL()
 	}
-	p.expect(END)
-	return fields
+	end, _ := p.expect(END)
+	return fields, end.Line
 }
 
 // parseField reads a single "key: value" or "key:\n ... end" field
@@ -386,7 +427,8 @@ func (p *Parser) parseField() *Field {
 				}
 				p.skipNL()
 			}
-			p.expect(END)
+			end, _ := p.expect(END)
+			sub.EndLine = end.Line
 			return &Field{Pos: p.posOf(tok), Key: key, Value: sub}
 		}
 	}
@@ -418,7 +460,7 @@ func (p *Parser) parseWhen() *WhenBlock {
 		p.skipNL()
 	}
 	if p.check(ELSE) {
-		p.advance()
+		w.ElseLine = p.advance().Line
 		p.skipNL()
 		for !p.check(END) && !p.check(EOF) {
 			if p.check(IDENT) {
@@ -434,7 +476,8 @@ func (p *Parser) parseWhen() *WhenBlock {
 			p.skipNL()
 		}
 	}
-	p.expect(END)
+	end, _ := p.expect(END)
+	w.EndLine = end.Line
 	return w
 }
 
@@ -601,7 +644,7 @@ func (p *Parser) parsePrimary() Node {
 		p.advance()
 		expr := p.parseExpr()
 		p.expect(RPAREN)
-		return expr
+		return &ParenExpr{Pos: pos, Expr: expr}
 
 	case AT:
 		return p.parseResourceRef(pos)

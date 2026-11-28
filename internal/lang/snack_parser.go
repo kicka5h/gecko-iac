@@ -181,7 +181,7 @@ func (p *Parser) parseSnackImport() *SnackImport {
 	}
 	// end is optional if no params were given (single-line snack import)
 	if p.check(END) {
-		p.advance()
+		si.EndLine = p.advance().Line
 	}
 	return si
 }

@@ -117,17 +117,19 @@ func runFmt(args []string, flags map[string]string) error {
 		fmt.Println()
 		return nil
 	}
-	changed := 0
+	changed, failed := 0, 0
 	for _, f := range scuteFiles {
 		src, err := os.ReadFile(f)
 		if err != nil {
+			failed++
 			ui.Error(fmt.Sprintf("Cannot read %s: %v", f, err))
 			continue
 		}
 		formatted, errs := lang.Format(string(src), f)
 		if len(errs) > 0 {
+			failed++
 			for _, e := range errs {
-				ui.Error(fmt.Sprintf("%s: %v", f, e))
+				ui.Error(e.Error())
 			}
 			continue
 		}
@@ -147,6 +149,9 @@ func runFmt(args []string, flags map[string]string) error {
 		}
 	}
 	fmt.Println()
+	if failed > 0 {
+		return fmt.Errorf("%d file(s) could not be formatted and were left unchanged", failed)
+	}
 	if checkOnly && changed > 0 {
 		return fmt.Errorf("%d file(s) need formatting", changed)
 	}

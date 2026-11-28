@@ -14,7 +14,36 @@ type Node interface {
 type Program struct {
 	Pos        Pos
 	Statements []Node
+	// Comments holds every comment in the file with enough position
+	// information for the formatter to put it back.
+	Comments []Comment
 }
+
+// Comment is one source comment.
+type Comment struct {
+	Text  string // as written, including the marker for line comments
+	Block bool   // /* ... */
+	Line  int
+	// OwnLine is true when nothing but whitespace precedes it on its line.
+	OwnLine bool
+	// PrevLine is the line of the last code token before the comment (0 at
+	// the start of the file). NextLine is the line of the first code token
+	// after it (0 at the end of the file); NextIsEnd says that token is the
+	// `end` of a block.
+	PrevLine  int
+	NextLine  int
+	NextIsEnd bool
+}
+
+// ParenExpr is a parenthesized expression. It is kept in the tree so that
+// grouping survives formatting: (n + 1) * 2 is not n + 1 * 2.
+type ParenExpr struct {
+	Pos  Pos
+	Expr Node
+}
+
+func (p *ParenExpr) nodePos() Pos       { return p.Pos }
+func (p *ParenExpr) nodeString() string { return "(" + p.Expr.nodeString() + ")" }
 
 func (p *Program) nodePos() Pos       { return p.Pos }
 func (p *Program) nodeString() string { return fmt.Sprintf("Program(%d)", len(p.Statements)) }
@@ -30,6 +59,7 @@ type TerritoryBlock struct {
 	Pos    Pos
 	Name   string
 	Fields []*Field
+	EndLine int // source line of the closing `end`, for the formatter
 }
 
 func (b *TerritoryBlock) nodePos() Pos       { return b.Pos }
@@ -44,6 +74,7 @@ type HabitatBlock struct {
 	Pos    Pos
 	Name   string
 	Fields []*Field
+	EndLine int // source line of the closing `end`, for the formatter
 }
 
 func (b *HabitatBlock) nodePos() Pos       { return b.Pos }
@@ -68,6 +99,7 @@ type SpawnBlock struct {
 	Fields    []*Field
 	Whens     []*WhenBlock
 	Needs     []Node // explicit @resource dependencies
+	EndLine int // source line of the closing `end`, for the formatter
 }
 
 func (b *SpawnBlock) nodePos() Pos       { return b.Pos }
@@ -101,6 +133,7 @@ func (m *MarkDecl) nodeString() string { return fmt.Sprintf("mark %s", m.Name) }
 type CamouflageBlock struct {
 	Pos    Pos
 	Fields []*Field
+	EndLine int // source line of the closing `end`, for the formatter
 }
 
 func (b *CamouflageBlock) nodePos() Pos       { return b.Pos }
@@ -119,6 +152,7 @@ type SignalBlock struct {
 	Value       Node
 	Description string
 	Sensitive   bool
+	EndLine int // source line of the closing `end`, for the formatter
 }
 
 func (b *SignalBlock) nodePos() Pos       { return b.Pos }
@@ -134,6 +168,7 @@ type StoreBlock struct {
 	Pos    Pos
 	Type   string // "local", "s3", "etcd", "postgres"
 	Fields []*Field
+	EndLine int // source line of the closing `end`, for the formatter
 }
 
 func (b *StoreBlock) nodePos() Pos       { return b.Pos }
@@ -166,6 +201,8 @@ type WhenBlock struct {
 	Condition Node
 	Then      []*Field
 	Else      []*Field
+	ElseLine int // source line of `else` (0 if none), for the formatter
+	EndLine  int // source line of the closing `end`, for the formatter
 }
 
 func (w *WhenBlock) nodePos() Pos       { return w.Pos }
@@ -220,6 +257,7 @@ func (n *NullLiteral) nodeString() string { return "null" }
 type SubBlock struct {
 	Pos    Pos
 	Fields []*Field
+	EndLine int // source line of the closing `end`, for the formatter
 }
 
 func (s *SubBlock) nodePos() Pos       { return s.Pos }
@@ -350,6 +388,7 @@ type SnackImport struct {
 	Source string // file path, URL, or registry ref
 	Export string // export to instantiate; empty means "same as alias, or the only export"
 	Params []*Field
+	EndLine int // source line of the closing `end`, for the formatter
 }
 
 func (s *SnackImport) nodePos() Pos       { return s.Pos }

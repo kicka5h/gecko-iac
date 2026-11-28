@@ -633,30 +633,23 @@ func (e *Evaluator) gatherDeps(node Node, deps *[]core.ResourceID) {
 	if node == nil {
 		return
 	}
-	switch n := node.(type) {
-	case *ResourceRef:
-		if rr, ok := e.spawnByName[n.Name]; ok {
-			id := core.ResourceID(fmt.Sprintf("%s::%s", rr.TypeStr, rr.Name))
-			if !containsID(*deps, id) {
-				*deps = append(*deps, id)
-			}
+	// Walk the whole expression: a reference counts wherever it appears,
+	// including inside function calls, conditionals and parentheses.
+	u := newUses()
+	u.expr(node)
+	names := make([]string, 0, len(u.resources))
+	for name := range u.resources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		rr, ok := e.spawnByName[name]
+		if !ok {
+			continue
 		}
-	case *BinaryExpr:
-		e.gatherDeps(n.Left, deps)
-		e.gatherDeps(n.Right, deps)
-	case *StringLiteral:
-		for _, part := range n.Parts {
-			if part.IsInterp {
-				e.gatherDeps(part.Expr, deps)
-			}
-		}
-	case *ArrayLiteral:
-		for _, el := range n.Elements {
-			e.gatherDeps(el, deps)
-		}
-	case *SubBlock:
-		for _, f := range n.Fields {
-			e.gatherDeps(f.Value, deps)
+		id := core.ResourceID(fmt.Sprintf("%s::%s", rr.TypeStr, rr.Name))
+		if !containsID(*deps, id) {
+			*deps = append(*deps, id)
 		}
 	}
 }
@@ -712,6 +705,8 @@ func (e *Evaluator) evalExpr(node Node) Value {
 			return e.evalExpr(n.Right)
 		}
 		return left
+	case *ParenExpr:
+		return e.evalExpr(n.Expr)
 	case *RangeExpr:
 		sv := e.evalExpr(n.Start)
 		ev := e.evalExpr(n.End)

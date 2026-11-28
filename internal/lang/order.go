@@ -77,6 +77,8 @@ func (u *uses) expr(node Node) {
 		u.expr(n.Right)
 	case *UnaryExpr:
 		u.expr(n.Expr)
+	case *ParenExpr:
+		u.expr(n.Expr)
 	case *TernaryExpr:
 		u.expr(n.Condition)
 		u.expr(n.Then)
