@@ -250,19 +250,19 @@ jobs:
       - name: Install the .deb on Debian
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" debian:stable-slim sh -c \
-            'dpkg -i /dist/gecko_*_linux_amd64.deb && gecko --version && dpkg -r gecko && ! command -v gecko'
+            'dpkg -i /dist/gecko_*_linux_amd64.deb && gecko --version && dpkg -r gecko && [ ! -e /usr/bin/gecko ]'
 
       - name: Install the .rpm on Rocky Linux
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:9 sh -c \
-            'rpm -i /dist/gecko_*_linux_amd64.rpm && gecko --version && rpm -e gecko && ! command -v gecko'
+            'rpm -i /dist/gecko_*_linux_amd64.rpm && gecko --version && rpm -e gecko && [ ! -e /usr/bin/gecko ]'
 
       - name: Install the .apk on Alpine
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" alpine:latest sh -c \
-            'apk add --allow-untrusted /dist/gecko_*_linux_amd64.apk && gecko --version && apk del gecko && ! command -v gecko'
+            'apk add --allow-untrusted /dist/gecko_*_linux_amd64.apk && gecko --version && apk del gecko && [ ! -e /usr/bin/gecko ]'
 
       - name: Install the package on Arch Linux
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" archlinux:latest sh -c \
-            'pacman -U --noconfirm /dist/gecko_*_linux_amd64.pkg.tar.zst && gecko --version && pacman -R --noconfirm gecko && ! command -v gecko'
+            'pacman -U --noconfirm /dist/gecko_*_linux_amd64.pkg.tar.zst && gecko --version && pacman -R --noconfirm gecko && [ ! -e /usr/bin/gecko ]'

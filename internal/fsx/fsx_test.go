@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWriteFileAtomicReplacesAndRestricts(t *testing.T) {
@@ -29,22 +30,29 @@ func TestWriteFileAtomicReplacesAndRestricts(t *testing.T) {
 	assertPrivate(t, path)
 }
 
-func TestReplaceWhileDestinationIsOpenForReading(t *testing.T) {
+// A second process reading the file (another gecko command, an antivirus
+// scan) must not make a write fail. On Windows a file cannot be replaced
+// while someone has it open, so the replacement has to wait for the reader.
+func TestReplaceWaitsForABriefReader(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.json")
 	if err := WriteFileAtomic(path, []byte("one")); err != nil {
 		t.Fatal(err)
 	}
-	// Another reader (for example `gecko crawl` in a second terminal) has
-	// the file open while it is replaced.
 	reader, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = reader.Close() }()
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = reader.Close()
+		close(released)
+	}()
 	if err := WriteFileAtomic(path, []byte("two")); err != nil {
-		t.Fatalf("replacing a file that is open for reading: %v", err)
+		t.Fatalf("replacing a file that a reader had open briefly: %v", err)
 	}
+	<-released
 	if data, _ := os.ReadFile(path); string(data) != "two" {
 		t.Errorf("content = %q", data)
 	}
