@@ -21,12 +21,12 @@ func init() {
 	// does output that is piped or redirected.
 	if !interactive || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		DisableColor()
+		return
 	}
-}
-
-func isTerminal(f *os.File) bool {
-	info, err := f.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	// A terminal that cannot be switched to process color codes gets none.
+	if !enableStyledOutput(os.Stdout) {
+		DisableColor()
+	}
 }
 
 // SetOutput sends all styled output to w. Commands that print
@@ -35,7 +35,7 @@ func SetOutput(w io.Writer) {
 	out = w
 	interactive = false
 	if f, ok := w.(*os.File); ok {
-		interactive = isTerminal(f)
+		interactive = isTerminal(f) && enableStyledOutput(f)
 	}
 	if !interactive {
 		DisableColor()

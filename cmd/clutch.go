@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
+	"github.com/gecko-iac/gecko/internal/fsx"
 	"github.com/gecko-iac/gecko/internal/lang"
 	"github.com/gecko-iac/gecko/internal/state"
 	"github.com/gecko-iac/gecko/internal/ui"
@@ -536,10 +537,10 @@ func clutchAdopt(flags map[string]string) error {
 		ui.Info("Nothing changed.")
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+	if err := fsx.MkdirPrivate(filepath.Dir(dst)); err != nil {
 		return err
 	}
-	if err := os.WriteFile(dst, data, 0600); err != nil {
+	if err := fsx.WriteFileAtomic(dst, data); err != nil {
 		return err
 	}
 	ui.Success("State adopted. The old file was left in place; delete it once every project that used it has moved.")

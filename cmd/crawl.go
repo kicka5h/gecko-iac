@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
+	"github.com/gecko-iac/gecko/internal/fsx"
 	"github.com/gecko-iac/gecko/internal/lang"
 	"github.com/gecko-iac/gecko/internal/state"
 	"github.com/gecko-iac/gecko/internal/ui"
@@ -266,7 +267,7 @@ func runCrawl(args []string, flags map[string]string) error {
 			planFile := filepath.Join(planDir, fmt.Sprintf("plan-%d.json", time.Now().Unix()))
 			data, err := json.MarshalIndent(plan, "", "  ")
 			if err == nil {
-				if err := os.WriteFile(planFile, data, 0600); err != nil {
+				if err := fsx.WriteFileAtomic(planFile, data); err != nil {
 					ui.Warn(fmt.Sprintf("Could not save plan: %s", err))
 				} else {
 					ui.Success(fmt.Sprintf("Plan saved to %s", planFile))

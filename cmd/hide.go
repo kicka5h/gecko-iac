@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 
 	"github.com/gecko-iac/gecko/internal/lang"
@@ -202,7 +200,7 @@ func secretValue(flags map[string]string) (string, error) {
 	if v := flagVal(flags, "value", ""); v != "" && v != "-" {
 		return v, nil
 	}
-	if !stdinIsTerminal() {
+	if !ui.StdinIsTerminal() {
 		data, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			return "", fmt.Errorf("could not read the value from stdin: %w", err)
@@ -241,38 +239,22 @@ func readNewPassphrase(label string) (string, error) {
 	return first, nil
 }
 
-// stdinIsTerminal reports whether a person can type into stdin. A character
-// device is not enough: /dev/null is one too, so on Unix stty must also be
-// able to read the terminal settings.
-func stdinIsTerminal() bool {
-	info, err := os.Stdin.Stat()
-	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		return true
-	}
-	c := exec.Command("stty", "-g")
-	c.Stdin = os.Stdin
-	return c.Run() == nil
-}
-
 // promptHidden asks on stderr and reads one line from the terminal without
 // echoing it where the platform allows. Without a terminal there is nobody to
 // ask, so it fails and names the environment variables instead.
 func promptHidden(label string) (string, error) {
-	if !stdinIsTerminal() {
+	if !ui.StdinIsTerminal() {
 		return "", fmt.Errorf("no terminal to ask for the secrets passphrase; set %s or %s",
 			secrets.EnvPassphrase, secrets.EnvPassphraseFile)
 	}
 	fmt.Fprint(os.Stderr, "  "+label)
-	hidden := setEcho(false)
+	hidden := ui.SetStdinEcho(false)
 	if !hidden {
 		fmt.Fprint(os.Stderr, "(input will be visible) ")
 	}
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if hidden {
-		setEcho(true)
+		ui.SetStdinEcho(true)
 		fmt.Fprintln(os.Stderr)
 	}
 	if err != nil && line == "" {
@@ -281,14 +263,3 @@ func promptHidden(label string) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-// setEcho turns terminal echo on or off using stty, and reports whether it
-// worked. Where stty is missing (for example on Windows) input stays visible.
-func setEcho(on bool) bool {
-	arg := "-echo"
-	if on {
-		arg = "echo"
-	}
-	c := exec.Command("stty", arg)
-	c.Stdin = os.Stdin
-	return c.Run() == nil
-}

@@ -10,7 +10,8 @@ Welcome to the Gecko documentation. Gecko is a **FOSS-first Infrastructure as Co
 
 ## Getting Started
 
-- [Installation](Installation) — Homebrew, curl, Go, Windows
+- [Installation](Installation) — Homebrew, curl, Go, Windows, Linux packages
+- [Platform Support](Platform-Support) — Supported Windows, Linux and macOS versions
 - [Quick Start](Quick-Start) — Your first Gecko project in 5 minutes
 - [Project Structure](Project-Structure) — How a Gecko project is laid out
 

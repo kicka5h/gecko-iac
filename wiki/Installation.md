@@ -32,6 +32,43 @@ go install github.com/gecko-iac/gecko@latest
 
 Requires Go 1.22+.
 
+## Linux packages
+
+Each release includes native packages for amd64 and arm64. They contain the
+`gecko` binary in `/usr/bin` and nothing else, and have no dependencies.
+Download the one for your distribution from the release page (or your mirror)
+and install it with the system package manager:
+
+| Distribution | Install | Remove |
+|---|---|---|
+| Debian, Ubuntu | `sudo dpkg -i gecko_<version>_linux_amd64.deb` | `sudo dpkg -r gecko` |
+| RHEL, Rocky, AlmaLinux, Fedora | `sudo rpm -i gecko_<version>_linux_amd64.rpm` | `sudo rpm -e gecko` |
+| SLES, openSUSE | `sudo rpm -i gecko_<version>_linux_amd64.rpm` | `sudo rpm -e gecko` |
+| Alpine | `sudo apk add --allow-untrusted gecko_<version>_linux_amd64.apk` | `sudo apk del gecko` |
+| Arch | `sudo pacman -U gecko_<version>_linux_amd64.pkg.tar.zst` | `sudo pacman -R gecko` |
+
+To upgrade, install the newer package the same way (`rpm -U` on RPM systems).
+
+## Windows without the installer script
+
+Download `gecko_<version>_windows_amd64.zip` (or `_arm64.zip` for Windows on
+ARM), extract `gecko.exe`, and put it in a folder on `PATH`:
+
+- for one user, `%LOCALAPPDATA%\gecko\bin`;
+- for every user of a server, `C:\Program Files\gecko`, then add that folder
+  to the machine `PATH` from an elevated prompt:
+
+  ```powershell
+  [Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\Program Files\gecko", "Machine")
+  ```
+
+To upgrade, replace `gecko.exe`. To uninstall, delete it and remove the folder
+from `PATH`. Gecko writes nothing outside your project directories except a
+snack download cache under `%LOCALAPPDATA%\gecko`, which can be deleted at
+any time.
+
+See [Platform Support](Platform-Support) for the versions Gecko is tested on.
+
 ## Download a binary
 
 Download the right archive from [GitHub Releases](https://github.com/kicka5h/gecko-iac/releases/latest), extract it, and move the `gecko` binary to somewhere on your `PATH`.
@@ -43,6 +80,7 @@ Download the right archive from [GitHub Releases](https://github.com/kicka5h/gec
 | Linux | x86_64 | `gecko_*_linux_amd64.tar.gz` |
 | Linux | ARM64 | `gecko_*_linux_arm64.tar.gz` |
 | Windows | x86_64 | `gecko_*_windows_amd64.zip` |
+| Windows | ARM64 | `gecko_*_windows_arm64.zip` |
 
 ## Build from source
 

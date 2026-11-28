@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gecko-iac/gecko/internal/fsx"
 	"github.com/gecko-iac/gecko/internal/ui"
 )
 
@@ -93,7 +94,8 @@ func runHatch(args []string, flags map[string]string) error {
 	spin = ui.NewSpinner(fmt.Sprintf("Initializing workspace %q", workspace))
 	spin.Start()
 	time.Sleep(300 * time.Millisecond)
-	_ = os.MkdirAll(filepath.Join(".gecko", "state"), 0700)
+	_ = os.MkdirAll(".gecko", 0755)
+	_ = fsx.MkdirPrivate(filepath.Join(".gecko", "state"))
 	// Keep state, saved plans and the secrets store out of version control
 	// by default, whatever tool the project uses to ignore files.
 	_ = os.WriteFile(filepath.Join(".gecko", ".gitignore"), []byte("state/\nplans/\nsecrets.gecko\n"), 0644)

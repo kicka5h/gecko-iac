@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/gecko-iac/gecko/internal/fsx"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,7 +90,7 @@ func (b *LocalBackend) Lock(_ context.Context, stackName, workspace string) (str
 	if err := checkNames(stackName, workspace); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(b.baseDir, 0700); err != nil {
+	if err := fsx.MkdirPrivate(b.baseDir); err != nil {
 		return "", fmt.Errorf("failed to create state dir %s: %w", b.baseDir, err)
 	}
 	path := b.lockFile(stackName, workspace)
@@ -109,6 +110,9 @@ func (b *LocalBackend) Lock(_ context.Context, stackName, workspace string) (str
 		if err == nil {
 			_, werr := f.Write(data)
 			cerr := f.Close()
+			if werr == nil && cerr == nil {
+				werr = fsx.Restrict(path)
+			}
 			if werr != nil || cerr != nil {
 				_ = os.Remove(path)
 				return "", fmt.Errorf("failed to write lock file %s: %w", path, errors.Join(werr, cerr))

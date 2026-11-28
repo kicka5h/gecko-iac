@@ -1,6 +1,7 @@
 package lang
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -329,5 +330,65 @@ func TestStrayTokensInABlockAreErrors(t *testing.T) {
 	}
 	if !strings.Contains(errs[0].Error(), "Is an 'end' missing") {
 		t.Errorf("error should point at the missing end, got: %v", errs[0])
+	}
+}
+
+// Files saved on Windows have CRLF line endings. They must evaluate to
+// exactly what the LF version evaluates to, with no stray carriage returns
+// in values.
+func TestCRLFLineEndingsAreEquivalentToLF(t *testing.T) {
+	lf := "mark region: \"eu\"\n\nhabitat \"proxmox\"\n  endpoint: \"https://pve.example.internal:8006\"\nend\n\n" +
+		"# a comment\nspawn \"proxmox:vm\" as \"web\"\n  name: \"web-#{region}\"\n  tags:\n    role: \"front\"\n  end\n  cores: 2\nend\n"
+	crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+
+	want, errs := evalProject(t, map[string]string{"main.scute": lf})
+	mustNoErrors(t, errs)
+	got, errs := evalProject(t, map[string]string{"main.scute": crlf})
+	mustNoErrors(t, errs)
+
+	if len(got.Resources) != len(want.Resources) {
+		t.Fatalf("CRLF file yields %d resources, LF file %d", len(got.Resources), len(want.Resources))
+	}
+	gotInputs := fmt.Sprintf("%v", resource(t, got, "web").Args.Inputs)
+	wantInputs := fmt.Sprintf("%v", resource(t, want, "web").Args.Inputs)
+	if gotInputs != wantInputs {
+		t.Errorf("CRLF changes the result:\n  LF:   %s\n  CRLF: %s", wantInputs, gotInputs)
+	}
+	if strings.Contains(gotInputs, "\r") {
+		t.Errorf("carriage return leaked into a value: %q", gotInputs)
+	}
+
+	// The same holds for a snack file.
+	snack := strings.ReplaceAll("export \"r\"\n  param size number: 1\n  spawn \"proxmox:vm\" as \"x\"\n    a: size\n  end\nend\n", "\n", "\r\n")
+	res, errs := evalProject(t, map[string]string{
+		"main.scute": "snack \"r\" from \"./r.snack\"\r\n  size: 4\r\nend\r\n",
+		"r.snack":    snack,
+	})
+	mustNoErrors(t, errs)
+	if got := resource(t, res, "r-x").Args.Inputs["a"]; fmt.Sprint(got) != "4" {
+		t.Errorf("CRLF snack: a = %v", got)
+	}
+}
+
+// A snack can be imported by absolute path on every operating system,
+// including drive-letter paths on Windows.
+func TestSnackImportByAbsolutePath(t *testing.T) {
+	dir := t.TempDir()
+	snackPath := filepath.Join(dir, "modules", "r.snack")
+	if err := os.MkdirAll(filepath.Dir(snackPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snackPath, []byte(snackV1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, errs := evalProject(t, map[string]string{
+		"main.scute": fmt.Sprintf("snack \"r\" from %q\nend\n", snackPath),
+	})
+	mustNoErrors(t, errs)
+	if got := resource(t, res, "r-x").Args.Inputs["a"]; fmt.Sprint(got) != "1" {
+		t.Errorf("a = %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, LockFileName)); err == nil {
+		t.Error("a local snack must not be pinned")
 	}
 }

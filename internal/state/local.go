@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
+	"github.com/gecko-iac/gecko/internal/fsx"
 )
 
 // LocalBackend persists state to the local filesystem
@@ -81,45 +82,17 @@ func (b *LocalBackend) Save(_ context.Context, stackName, workspace string, stat
 		return fmt.Errorf("failed to marshal state: %w", err)
 	}
 
-	if err := os.MkdirAll(b.baseDir, 0700); err != nil {
+	if err := fsx.MkdirPrivate(b.baseDir); err != nil {
 		return fmt.Errorf("failed to create state dir %s: %w", b.baseDir, err)
 	}
 	return writeAtomic(b.stateFile(stackName, workspace), data)
 }
 
 // writeAtomic replaces path with data so that a crash leaves either the old
-// file or the new one, never a partial write. The data is flushed to disk
-// before the rename makes it visible.
-func writeAtomic(path string, data []byte) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("failed to create temp state file: %w", err)
-	}
-	tmpName := tmp.Name()
-	closed := false
-	defer func() {
-		if !closed {
-			_ = tmp.Close()
-		}
-		if err != nil {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err = tmp.Chmod(0600); err != nil {
-		return fmt.Errorf("failed to set permissions on temp state file: %w", err)
-	}
-	if _, err = tmp.Write(data); err != nil {
-		return fmt.Errorf("failed to write temp state file: %w", err)
-	}
-	if err = tmp.Sync(); err != nil {
-		return fmt.Errorf("failed to flush temp state file: %w", err)
-	}
-	closed = true
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("failed to close temp state file: %w", err)
-	}
-	if err = os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("failed to finalize state file: %w", err)
+// file or the new one, never a partial write, readable only by its owner.
+func writeAtomic(path string, data []byte) error {
+	if err := fsx.WriteFileAtomic(path, data); err != nil {
+		return fmt.Errorf("failed to write state file %s: %w", path, err)
 	}
 	return nil
 }
