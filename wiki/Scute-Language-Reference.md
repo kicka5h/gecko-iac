@@ -255,6 +255,70 @@ end
 
 ---
 
+## snack — reusable modules
+
+A `.snack` file exports parameterized bundles of `spawn` blocks. A `.scute`
+file instantiates one with `snack`:
+
+```
+snack "monitoring" from "./modules/monitoring.snack"
+  namespace: "observability"
+  replicas:  3
+end
+
+signal "prometheus_url"
+  value: monitoring.endpoint
+end
+```
+
+The first string is the alias. Resources the snack declares are named
+`<alias>-<name>`, and its `emit` values are read as `<alias>.<emit>`.
+
+By default the alias also selects the export of the same name (or the only
+export in the file). To instantiate one export more than once, name it:
+
+```
+snack "mon-eu" from "./modules/monitoring.snack" export "monitoring"
+  namespace: "eu"
+end
+
+snack "mon-us" from "./modules/monitoring.snack" export "monitoring"
+  namespace: "us"
+end
+```
+
+Each alias may be used once per file.
+
+### What a snack can see
+
+A snack is isolated from the file that imports it:
+
+- It sees its declared `param` values and `workspace`. It cannot read the
+  importer's `mark`, `camouflage` or resources. Pass what it needs as params.
+- Setting a param the export does not declare is an error, and so is leaving
+  out a param that has no default.
+- Errors inside a snack are reported with the snack's file and line.
+
+Reading from the machine (`env()`, `file()`, `secret()`) depends on where the
+snack came from:
+
+| Source | `env()` / `secret()` | `file()` |
+|---|---|---|
+| Local path | allowed | only inside the snack's own directory |
+| Anything fetched over the network | denied | denied |
+
+To let a remote snack use one of these, grant it by name in the import:
+
+```
+snack "db" from "https://example.com/postgres.snack"
+  grant: ["env", "secret"]
+end
+```
+
+`grant` is reserved and is not passed to the snack as a param. With
+`grant: ["file"]`, a remote snack may read files inside the importing file's
+directory.
+
 ## secret()
 
 Reference an encrypted secret managed by `gecko hide`:
