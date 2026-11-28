@@ -121,7 +121,7 @@ func runHatch(args []string, flags map[string]string) error {
 
 func printStep(n int, label, cmd string) {
 	fmt.Printf("  %s%d.%s %s%s%s\n", ui.GeckoTeal+ui.Bold, n, ui.Reset, ui.BrightWhite, label, ui.Reset)
-	fmt.Printf("     %sgecko %s%s\n", ui.GeckoMuted, cmd, ui.Reset)
+	fmt.Printf("     %s%s%s\n", ui.GeckoMuted, cmd, ui.Reset)
 }
 
 func createProjectLayout(name, runtime string, providers []string, workspace, backend string) error {
@@ -359,7 +359,7 @@ end
 			spawns.WriteString(`# ─── VMs ─────────────────────────────────────────────────────────────────
 spawn "proxmox:vm" as "web-01"
   node:   "pve"
-  name:   "` + "`" + `#{app_name}-web-01` + "`" + `"
+  name:   "#{app_name}-web-01"
   cores:  2
   memory: 4096
   clone:  "ubuntu-template"

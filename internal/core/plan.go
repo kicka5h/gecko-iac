@@ -32,6 +32,10 @@ func (e *Engine) Plan(ctx context.Context) (*PlanResult, error) {
 		return nil, err
 	}
 
+	result.StateRecorded = true
+	result.StateLineage = currentState.Lineage
+	result.StateSerial = currentState.Version
+
 	var invalid []string
 	refs := newRefSource(currentState)
 	for _, node := range nodes {
@@ -126,6 +130,10 @@ func (e *Engine) PlanDestroy(ctx context.Context, target string) (*PlanResult, e
 	if err != nil {
 		return nil, err
 	}
+
+	result.StateRecorded = true
+	result.StateLineage = currentState.Lineage
+	result.StateSerial = currentState.Version
 
 	var ids []ResourceID
 	for id := range currentState.Resources {
@@ -233,4 +241,36 @@ func (e *Engine) destroyOrder(st *StackState, ids []ResourceID) []ResourceID {
 		create[i], create[j] = create[j], create[i]
 	}
 	return create
+}
+
+// Filter narrows a plan to one resource ("type::name" or just the name) and
+// recounts. It returns false when nothing in the plan matches.
+func (p *PlanResult) Filter(target string) bool {
+	if target == "" {
+		return true
+	}
+	var kept []*Diff
+	for _, d := range p.Diffs {
+		if string(d.ResourceID) == target || strings.HasSuffix(string(d.ResourceID), "::"+target) {
+			kept = append(kept, d)
+		}
+	}
+	p.Diffs = kept
+	p.Adds, p.Updates, p.Destroys, p.NoOps, p.Blocked = 0, 0, 0, 0, 0
+	for _, d := range kept {
+		switch d.Kind {
+		case ChangeAdd:
+			p.Adds++
+		case ChangeUpdate, ChangeReplace:
+			p.Updates++
+		case ChangeDelete:
+			p.Destroys++
+		case ChangeNoOp:
+			p.NoOps++
+		}
+		if d.Protected {
+			p.Blocked++
+		}
+	}
+	return len(kept) > 0
 }

@@ -75,7 +75,6 @@ func (b *LocalBackend) Save(_ context.Context, stackName, workspace string, stat
 		return err
 	}
 	state.UpdatedAt = time.Now()
-	state.Version++
 
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {

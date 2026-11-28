@@ -61,6 +61,11 @@ func Execute() (err error) {
 	}()
 
 	args := os.Args[1:]
+	for _, a := range args {
+		if a == "--no-color" {
+			ui.DisableColor()
+		}
+	}
 
 	if len(args) == 0 {
 		ui.PrintBanner()
@@ -211,15 +216,12 @@ func printHelp() {
 
 	fmt.Printf("  %s%sObservability Commands%s%s\n", ui.GeckoGreen, ui.Bold, ui.Reset, ui.Reset)
 	printCmdLine("bask",   "Show infrastructure status dashboard            [☀️  soak it in]")
-	printCmdLine("tail",   "Stream live logs from infrastructure            [🔍 follow the tail]")
 	printCmdLine("lick",   "Inspect a specific resource in detail           [👅 taste test]")
 	fmt.Println()
 
 	fmt.Printf("  %s%sManagement Commands%s%s\n", ui.GeckoGreen, ui.Bold, ui.Reset, ui.Reset)
-	printCmdLine("shed",   "Upgrade providers and framework                 [🐍 new skin]")
 	printCmdLine("hide",   "Manage secrets and sensitive values             [🫙 keep it secret]")
 	printCmdLine("burrow", "Import existing resources into Gecko state      [🕳️  dig in]")
-	printCmdLine("scale",  "Scale a resource up or down                     [📊 adjust]")
 	printCmdLine("clutch", "Manage stacks (create/select/list)              [🥚 egg clutch]")
 	fmt.Println()
 

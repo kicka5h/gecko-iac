@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"time"
 
@@ -30,8 +29,7 @@ unless --auto-approve is set.`,
 		{Name: "target", Short: "t", Default: "", Usage: "Apply only this resource (type::name)"},
 		{Name: "auto-approve", Short: "y", Default: "false", Usage: "Skip confirmation prompt"},
 		{Name: "plan", Short: "p", Default: "", Usage: "Use a previously saved plan file"},
-		{Name: "parallelism", Default: "10", Usage: "Max concurrent operations"},
-		{Name: "refresh", Default: "true", Usage: "Refresh state before applying"},
+		{Name: "refresh", Short: "r", Default: "false", Usage: "Read live state back from providers before planning"},
 	},
 	Run: runGrip,
 }
@@ -120,9 +118,23 @@ func runGrip(args []string, flags map[string]string) error {
 		}
 		spin.Stop(true)
 	} else {
-		spin = ui.NewSpinner("Computing resource dependency graph")
-		spin.Start()
-		spin.Stop(true)
+		if flagSet(flags, "refresh") {
+			spin = ui.NewSpinner("Refreshing state from providers")
+			spin.Start()
+			refresh, err := engine.Refresh(ctx)
+			if err != nil {
+				spin.Stop(false)
+				ui.Error(fmt.Sprintf("Refresh failed: %s", err))
+				return err
+			}
+			spin.Stop(true)
+			for _, d := range refresh.Drifted {
+				ui.Warn(fmt.Sprintf("%s has drifted from its recorded state", resourceLabel(d.ResourceID)))
+			}
+			for _, e := range refresh.Errors {
+				ui.Warn(fmt.Sprintf("refresh: %s", e))
+			}
+		}
 
 		spin = ui.NewSpinner("Calculating diffs")
 		spin.Start()
@@ -136,28 +148,10 @@ func runGrip(args []string, flags map[string]string) error {
 	}
 
 	// 6. Filter by target if specified
-	if target != "" {
-		var filtered []*core.Diff
-		for _, d := range plan.Diffs {
-			if string(d.ResourceID) == target || strings.HasSuffix(string(d.ResourceID), "::"+target) {
-				filtered = append(filtered, d)
-			}
-		}
-		plan.Diffs = filtered
-		// Recount
-		plan.Adds, plan.Updates, plan.Destroys, plan.NoOps = 0, 0, 0, 0
-		for _, d := range plan.Diffs {
-			switch d.Kind {
-			case core.ChangeAdd:
-				plan.Adds++
-			case core.ChangeUpdate, core.ChangeReplace:
-				plan.Updates++
-			case core.ChangeDelete:
-				plan.Destroys++
-			case core.ChangeNoOp:
-				plan.NoOps++
-			}
-		}
+	if !plan.Filter(target) {
+		err := fmt.Errorf("no resource matches --target %q", target)
+		ui.Error(err.Error())
+		return err
 	}
 
 	// 7. Show plan summary

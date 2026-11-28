@@ -62,3 +62,16 @@ func printApplyProblems(result *core.ApplyResult) {
 		fmt.Println()
 	}
 }
+
+// notImplemented fails a command that exists in the CLI but has no real
+// behavior yet. Printing plausible-looking output for work that was not done
+// would be worse than saying so.
+func notImplemented(name, instead string) error {
+	ui.PrintBannerSmall(name)
+	ui.Error(fmt.Sprintf("'gecko %s' is not implemented yet.", name))
+	if instead != "" {
+		ui.Indent(instead)
+	}
+	fmt.Println()
+	return fmt.Errorf("gecko %s is not implemented", name)
+}

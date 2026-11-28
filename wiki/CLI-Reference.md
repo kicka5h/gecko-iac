@@ -102,6 +102,8 @@ Flags:
 
 ## gecko tail
 
+> **Not implemented yet.** The command exits with an error instead of printing sample output.
+
 Stream live logs from a resource.
 
 ```bash

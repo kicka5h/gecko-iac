@@ -40,12 +40,16 @@ committing. No changes are made during a crawl.`,
 func runCrawl(args []string, flags map[string]string) error {
 	ctx := context.Background()
 
-	ui.PrintBannerSmall("crawl")
-
 	workspace := currentWorkspace(flags)
 	target := flagVal(flags, "target", "")
 	showDiff := !flagSet(flags, "compact")
 	outputJSON := flagSet(flags, "json")
+	if outputJSON {
+		// Only the plan goes to stdout; progress and warnings go to stderr.
+		ui.SetOutput(os.Stderr)
+	}
+
+	ui.PrintBannerSmall("crawl")
 
 	if !outputJSON {
 		ui.Info(fmt.Sprintf("Planning workspace %s%q%s...", ui.GeckoTeal, workspace, ui.Reset))
@@ -162,6 +166,12 @@ func runCrawl(args []string, flags map[string]string) error {
 		return err
 	}
 	spin.Stop(true)
+
+	if !plan.Filter(target) {
+		err := fmt.Errorf("no resource matches --target %q", target)
+		ui.Error(err.Error())
+		return err
+	}
 
 	// 5. Output results
 

@@ -288,6 +288,13 @@ type PlanResult struct {
 	// Blocked counts changes that would delete or replace a protected
 	// resource and will therefore be refused.
 	Blocked int
+	// StateLineage and StateSerial identify the state this plan was computed
+	// from. Apply refuses a plan when state has moved on since.
+	// StateRecorded is set by Plan and PlanDestroy; a plan built by hand
+	// carries no state identity and is not checked.
+	StateRecorded bool   `json:",omitempty"`
+	StateLineage  string `json:",omitempty"`
+	StateSerial   int    `json:",omitempty"`
 	// Kept lists resources a destroy plan leaves alone, with the reason.
 	Kept      []ResourceSkip `json:",omitempty"`
 	CreatedAt time.Time
@@ -428,10 +435,13 @@ func (e *Engine) saveState(ctx context.Context, st *StackState) error {
 // StateFormatVersion is the state file layout this version writes.
 const StateFormatVersion = 1
 
-// StampState gives a state its format version and, on first write, a
-// lineage.
+// StampState prepares a state for saving: it sets the format version, gives
+// the state a lineage on first write, and advances the serial. Every code
+// path that saves state calls it, so the serial means the same thing for
+// every backend.
 func StampState(st *StackState) {
 	st.FormatVersion = StateFormatVersion
+	st.Version++
 	if st.Lineage == "" {
 		buf := make([]byte, 16)
 		if _, err := rand.Read(buf); err == nil {

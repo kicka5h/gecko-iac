@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sort"
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
@@ -208,55 +209,8 @@ Supports filtering by resource, log level, and time range.`,
 }
 
 func runTail(args []string, flags map[string]string) error {
-	ui.PrintBannerSmall("tail")
-
-	resource := flagVal(flags, "resource", "all")
-	level := flagVal(flags, "level", "info")
-	since := flagVal(flags, "since", "5m")
-
-	ui.Label("Resource", resource)
-	ui.Label("Min Level", level)
-	ui.Label("Since", since)
-	ui.Divider()
-	fmt.Println()
-
-	fmt.Printf("  %s%s▸ Streaming logs — press Ctrl+C to stop%s\n\n",
-		ui.GeckoGreen, ui.Bold, ui.Reset)
-
-	// Simulate log stream
-	logEntries := []struct {
-		level, source, msg string
-	}{
-		{"INFO", "prometheus:pod/prometheus-0", "Prometheus server started on :9090"},
-		{"INFO", "grafana:pod/grafana-7d4f8b", "HTTP server listening on :3000"},
-		{"INFO", "api-server:pod/api-server-6c9b", "Connected to database"},
-		{"WARN", "prometheus:pod/prometheus-0", "Scrape target unreachable: node-exporter:9100"},
-		{"INFO", "api-server:pod/api-server-6c9b", "GET /api/v1/health 200 1.2ms"},
-		{"INFO", "api-server:pod/api-server-6c9b", "GET /api/v1/users 200 4.7ms"},
-		{"DEBUG", "grafana:pod/grafana-7d4f8b", "Dashboard loaded: node-exporter-full"},
-		{"INFO", "prometheus:pod/prometheus-0", "Scrape cycle complete: 42 targets"},
-		{"WARN", "api-server:pod/api-server-6c9b", "Rate limit approaching for client 10.0.0.5"},
-		{"ERROR", "api-server:pod/api-server-6c9b", "Failed to cache response: redis timeout after 30s"},
-		{"INFO", "prometheus:pod/prometheus-0", "Rule evaluation complete: 0 alerts firing"},
-		{"INFO", "grafana:pod/grafana-7d4f8b", "GET /d/xyz/overview 200 8.3ms"},
-	}
-
-	ticker := time.NewTicker(700 * time.Millisecond)
-	i := 0
-	for range ticker.C {
-		entry := logEntries[i%len(logEntries)]
-		ts := time.Now().Format("15:04:05.000")
-		ui.LogLine(ts, entry.level, entry.source, entry.msg)
-		i++
-		if i >= 20 {
-			ticker.Stop()
-			break
-		}
-	}
-
-	fmt.Printf("\n  %s%s(Stream ended — use --follow=true to continue)%s\n\n",
-		ui.GeckoMuted, ui.Italic, ui.Reset)
-	return nil
+	return notImplemented("tail",
+		"Use your provider's own log tooling for now.")
 }
 
 // ─── gecko lick ───────────────────────────────────────────────────────────────
@@ -280,68 +234,88 @@ Shows inputs, outputs, dependencies, drift status, and recent events.`,
 
 func runLick(args []string, flags map[string]string) error {
 	ui.PrintBannerSmall("lick")
-
-	resource := "proxmox:vm.web-01"
-	if len(args) > 0 {
-		resource = args[0]
+	if len(args) == 0 {
+		err := fmt.Errorf("a resource is required: gecko lick <type::name>")
+		ui.Error(err.Error())
+		return err
 	}
+	want := args[0]
 
-	fmt.Printf("  %s%s%s\n\n", ui.BrightWhite+ui.Bold, resource, ui.Reset)
+	t, err := openClutchTarget(flags, "")
+	if err != nil {
+		ui.Error(err.Error())
+		return err
+	}
+	st, err := t.load(context.Background())
+	if err != nil {
+		ui.Error(fmt.Sprintf("Cannot read state: %s", err))
+		return err
+	}
+	var matches []*core.ResourceState
+	for id, rs := range st.Resources {
+		// Accept type::name, the bare name, and the type.name form other
+		// commands print.
+		rType, rName := splitResourceID(string(id))
+		if string(id) == want || rName == want || rType+"."+rName == want {
+			matches = append(matches, rs)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		err := fmt.Errorf("no resource %q in the state of %s/%s. 'gecko clutch show' lists what is tracked", want, t.stack, t.workspace)
+		ui.Error(err.Error())
+		return err
+	case 1:
+	default:
+		err := fmt.Errorf("%q matches %d resources; use the full type::name", want, len(matches))
+		ui.Error(err.Error())
+		return err
+	}
+	rs := matches[0]
 
-	ui.Header("Identity")
-	ui.Label("Type", "proxmox:vm")
-	ui.Label("Name", "api-server")
-	ui.Label("Workspace", "dev")
-	ui.Label("External ID", "default/api-server")
-	ui.Label("Status", ui.StatusTag("running"))
-	ui.Label("Created", "2024-03-01 14:22:00 UTC")
-	ui.Label("Updated", "2024-03-09 08:15:42 UTC")
-
-	ui.Header("Inputs (Desired State)")
-	ui.Label("namespace", "default")
-	ui.Label("image", "api:v1.3.0")
-	ui.Label("replicas", "3")
-	ui.Label("resources.requests.cpu", "100m")
-	ui.Label("resources.requests.memory", "256Mi")
-	ui.Label("resources.limits.cpu", "500m")
-	ui.Label("resources.limits.memory", "512Mi")
-
-	ui.Header("Outputs (Actual State)")
-	ui.Label("ready_replicas", "3")
-	ui.Label("available_replicas", "3")
-	ui.Label("cluster_ip", "10.96.45.12")
-	ui.Label("endpoint", "http://api-server.default.svc:8080")
-	ui.Label("pod_selector", "app=api-server")
-
-	ui.Header("Dependencies")
-	fmt.Printf("  %s↳%s proxmox:network.vm-bridge\n", ui.GeckoGreen, ui.Reset)
-	fmt.Printf("  %s↳%s proxmox:storage.local-lvm\n", ui.GeckoGreen, ui.Reset)
+	ui.Header("Resource")
+	ui.Label("ID", string(rs.ID))
+	ui.Label("Status", string(rs.Status))
+	if rs.Error != "" {
+		ui.Label("Last error", rs.Error)
+	}
+	if rs.ExternalID != "" {
+		ui.Label("External ID", rs.ExternalID)
+	}
+	if rs.Protected {
+		ui.Label("Protected", "yes")
+	}
+	if !rs.CreatedAt.IsZero() {
+		ui.Label("Created", rs.CreatedAt.Local().Format(time.RFC1123))
+	}
+	if !rs.UpdatedAt.IsZero() {
+		ui.Label("Updated", rs.UpdatedAt.Local().Format(time.RFC1123))
+	}
+	for _, dep := range rs.DependsOn {
+		ui.Label("Depends on", string(dep))
+	}
 	fmt.Println()
 
-	ui.Header("Drift Detection")
-	fmt.Printf("  %s✓%s No drift detected — actual state matches declared configuration\n\n",
-		ui.GeckoSuccess+ui.Bold, ui.Reset)
-
-	ui.Header("Recent Events")
-	now := time.Now()
-	printEvent(now.Add(-2*time.Minute), "Normal", "ScalingReplicaSet", "Scaled up replica set api-server-6c9b to 3")
-	printEvent(now.Add(-5*time.Minute), "Normal", "Pulled", "Image api:v1.3.0 pulled successfully")
-	printEvent(now.Add(-5*time.Minute), "Normal", "Started", "Container api-server started")
-	printEvent(now.Add(-10*time.Minute), "Warning", "BackOff", "Back-off pulling image api:v1.2.9 (retrying)")
+	printValues := func(title string, values map[string]interface{}) {
+		if len(values) == 0 {
+			return
+		}
+		keys := make([]string, 0, len(values))
+		for k := range values {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		ui.Header(title)
+		for _, k := range keys {
+			ui.Label(k, fmt.Sprintf("%v", values[k]))
+		}
+		fmt.Println()
+	}
+	printValues("Inputs (as declared; secrets are shown as placeholders)", rs.Inputs)
+	printValues("Outputs (from the provider)", rs.Outputs)
+	ui.Info("This is the recorded state. Run 'gecko crawl --refresh' to compare it with the provider.")
 	fmt.Println()
-
 	return nil
-}
-
-func printEvent(ts time.Time, eventType, reason, msg string) {
-	color := ui.GeckoInfo
-	if eventType == "Warning" {
-		color = ui.GeckoWarning
-	}
-	fmt.Printf("  %s%s%s  %s%-20s%s  %s\n",
-		ui.GeckoMuted, ts.Format("15:04:05"), ui.Reset,
-		color+ui.Bold, reason, ui.Reset,
-		msg)
 }
 
 // ─── gecko bask ───────────────────────────────────────────────────────────────

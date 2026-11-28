@@ -31,66 +31,8 @@ Checks for updates, shows a changelog, and applies upgrades with your approval.`
 }
 
 func runShed(args []string, flags map[string]string) error {
-	ui.PrintBannerSmall("shed")
-	ui.Info("Checking for updates...")
-	fmt.Println()
-
-	spin := ui.NewSpinner("Fetching latest provider versions")
-	spin.Start()
-	time.Sleep(1200 * time.Millisecond)
-	spin.Stop(true)
-
-	spin = ui.NewSpinner("Checking Gecko framework version")
-	spin.Start()
-	time.Sleep(500 * time.Millisecond)
-	spin.Stop(true)
-
-	fmt.Println()
-	ui.Header("Available Updates")
-	ui.TableHeader("Package", "Current", "Latest", "Type")
-	ui.TableRow("gecko (framework)", "v0.1.0", "v0.2.0", "minor")
-	ui.TableRow("provider: fly", "v0.1.0", "v0.2.0", "minor")
-	ui.TableRow("provider: proxmox", "v0.2.1", "v0.2.3", "patch")
-	ui.TableRow("provider: gitea", "v0.1.0", "v0.1.1", "patch")
-	fmt.Println()
-
-	if flagSet(flags, "check") {
-		ui.Info("Run 'gecko shed' to apply updates.")
-		fmt.Println()
-		return nil
-	}
-
-	autoApprove := flagSet(flags, "yes") || flagSet(flags, "y")
-	if !autoApprove {
-		if !ui.Confirm("Apply 4 updates?") {
-			ui.Info("Upgrade cancelled.")
-			fmt.Println()
-			return nil
-		}
-	}
-
-	fmt.Println()
-	ui.Header("Shedding Old Skin")
-	fmt.Println()
-
-	upgrades := []struct{ name, from, to string }{
-		{"gecko", "v0.1.0", "v0.2.0"},
-		{"provider: fly", "v0.1.0", "v0.2.0"},
-		{"provider: proxmox", "v0.2.1", "v0.2.3"},
-		{"provider: gitea", "v0.1.0", "v0.1.1"},
-	}
-
-	for _, u := range upgrades {
-		s := ui.NewSpinner(fmt.Sprintf("Upgrading %s (%s → %s)", u.name, u.from, u.to))
-		s.Start()
-		time.Sleep(800 * time.Millisecond)
-		s.Stop(true)
-	}
-
-	fmt.Println()
-	fmt.Printf("  %s🐍 New skin!%s All packages upgraded successfully.\n\n",
-		ui.GeckoGreen+ui.Bold, ui.Reset)
-	return nil
+	return notImplemented("shed",
+		"Upgrade Gecko by installing a newer release; providers are compiled into the binary.")
 }
 
 // ─── gecko burrow ─────────────────────────────────────────────────────────────
@@ -281,6 +223,7 @@ func runBurrow(args []string, flags map[string]string) error {
 
 	st.Resources[id] = imported
 	st.UpdatedAt = time.Now()
+	core.StampState(st)
 	if err := backend.Save(ctx, stackName, workspace, st); err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Failed to write state: %s", err))
@@ -322,49 +265,6 @@ This is a targeted operation and does not require a full plan/apply cycle.`,
 }
 
 func runScale(args []string, flags map[string]string) error {
-	ui.PrintBannerSmall("scale")
-
-	resource := "proxmox:vm.web-01"
-	if len(args) > 0 {
-		resource = args[0]
-	}
-
-	replicas := flagVal(flags, "replicas", "")
-	cpu := flagVal(flags, "cpu", "")
-	memory := flagVal(flags, "memory", "")
-
-	if replicas == "" && cpu == "" && memory == "" {
-		ui.Error("At least one of --replicas, --cpu, or --memory is required")
-		return fmt.Errorf("no scale target specified")
-	}
-
-	ui.Label("Resource", resource)
-	if replicas != "" {
-		ui.Label("Replicas", fmt.Sprintf("current → %s", replicas))
-	}
-	if cpu != "" {
-		ui.Label("CPU", fmt.Sprintf("current → %s", cpu))
-	}
-	if memory != "" {
-		ui.Label("Memory", fmt.Sprintf("current → %s", memory))
-	}
-	fmt.Println()
-
-	if !flagSet(flags, "auto-approve") {
-		if !ui.Confirm(fmt.Sprintf("Scale %s?", resource)) {
-			ui.Info("Scale cancelled.")
-			fmt.Println()
-			return nil
-		}
-	}
-
-	s := ui.NewSpinner(fmt.Sprintf("Scaling %s", resource))
-	s.Start()
-	time.Sleep(1000 * time.Millisecond)
-	s.Stop(true)
-
-	fmt.Println()
-	ui.Success(fmt.Sprintf("Scaled %s successfully.", resource))
-	fmt.Println()
-	return nil
+	return notImplemented("scale",
+		"Change the size in your .scute file and run 'gecko grip', optionally with --target <resource>.")
 }

@@ -30,6 +30,16 @@ func (e *Engine) Apply(ctx context.Context, plan *PlanResult, onProgress func(Re
 		return nil, err
 	}
 
+	// A plan describes changes relative to one version of state. If state
+	// has changed since (another apply, a saved plan from yesterday), the
+	// plan may no longer be what the user reviewed.
+	if plan.StateRecorded &&
+		(plan.StateLineage != currentState.Lineage || plan.StateSerial != currentState.Version) {
+		return nil, fmt.Errorf(
+			"this plan is stale: it was made from state serial %d, and state is now at serial %d. Plan again",
+			plan.StateSerial, currentState.Version)
+	}
+
 	run := &applyRun{
 		e:       e,
 		ctx:     ctx,

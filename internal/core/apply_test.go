@@ -382,3 +382,56 @@ func TestFailedDeleteKeepsWhatItDependsOn(t *testing.T) {
 		t.Errorf("the pool was deleted although the VM in it could not be: %v", p.deleted)
 	}
 }
+
+func TestStalePlanIsRefused(t *testing.T) {
+	ctx := context.Background()
+	e, p, _ := fixture(t, res("proxmox:vm", "a", Inputs{"x": 1}))
+	planAndApply(t, e) // state now has a lineage and a serial
+
+	stale, _ := e.Plan(ctx)
+	// Something else changes state after the plan was made.
+	e.stack.Resource(res("proxmox:vm", "b", Inputs{"x": 1}))
+	planAndApply(t, e)
+
+	created := len(p.created)
+	if _, err := e.Apply(ctx, stale, nil); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("stale plan applied: %v", err)
+	}
+	if len(p.created) != created {
+		t.Error("provider was called for a stale plan")
+	}
+}
+
+func TestPlanFilter(t *testing.T) {
+	e, _, _ := fixture(t,
+		res("proxmox:vm", "a", Inputs{"x": 1}),
+		res("proxmox:vm", "b", Inputs{"x": 1}),
+		res("proxmox:pool", "a-pool", Inputs{"x": 1}),
+	)
+	plan, _ := e.Plan(context.Background())
+	if !plan.Filter("a") || len(plan.Diffs) != 1 || plan.Diffs[0].ResourceID != "proxmox:vm::a" || plan.Adds != 1 {
+		t.Errorf("filter by name: %+v", plan)
+	}
+	plan, _ = e.Plan(context.Background())
+	if !plan.Filter("proxmox:pool::a-pool") || len(plan.Diffs) != 1 {
+		t.Errorf("filter by full ID: %+v", plan)
+	}
+	plan, _ = e.Plan(context.Background())
+	if plan.Filter("nope") {
+		t.Error("filter matched nothing but reported a match")
+	}
+}
+
+func TestPlanMadeAgainstEmptyStateGoesStaleToo(t *testing.T) {
+	ctx := context.Background()
+	e, p, _ := fixture(t, res("proxmox:vm", "a", Inputs{"x": 1}))
+	first, _ := e.Plan(ctx) // nothing in state yet
+	planAndApply(t, e)
+
+	if _, err := e.Apply(ctx, first, nil); err == nil {
+		t.Fatal("a plan made before the first apply was accepted afterwards")
+	}
+	if len(p.created) != 1 {
+		t.Errorf("resource created twice: %v", p.created)
+	}
+}
