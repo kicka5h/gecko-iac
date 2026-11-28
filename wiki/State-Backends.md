@@ -1,20 +1,48 @@
 # State Backends
 
-Gecko stores state per stack+workspace so it can detect drift and plan incremental changes. Configure the backend in `gecko.json`.
+Gecko stores state per project, stack and workspace so it can detect drift and plan incremental changes. Configure the backend with a `store` block in your `.scute` files.
 
 ## local (default)
 
-State stored as JSON files on disk. Good for solo use and local development.
+State stored as JSON files on disk. Each project keeps its own state, so any
+number of projects can live on one machine without seeing each other's
+resources.
 
-```json
-{
-  "backend": {
-    "type": "local"
-  }
-}
+By default the files live inside the project:
+
+```
+<project>/.gecko/state/<stack>.<workspace>.json
 ```
 
-State files are written to `~/.gecko/state/<project>.<workspace>.json`.
+`gecko hatch` adds `.gecko/state/` to the ignore file. State can contain
+sensitive values, so keep it out of version control.
+
+To put state somewhere else, set `path` in the `store` block. A relative path
+is resolved against the project root:
+
+```
+store "local"
+  path: "/srv/gecko-state/customer-a"
+end
+```
+
+Gecko stops with an error, rather than guessing, when:
+
+- the state file exists but cannot be read or parsed;
+- the state file was written by a different project (two projects pointing at
+  the same `path`);
+- the `store` block names a backend this version does not implement.
+
+### Upgrading from the shared location
+
+Earlier versions wrote every project's state to
+`~/.gecko/state/main.<workspace>.json`. If Gecko finds a file there and the
+project has no state of its own, it stops and prints the command to adopt the
+file. Copy it into the project if it belongs there, or set
+`GECKO_IGNORE_LEGACY_STATE=1` to start the project with empty state.
+
+> **Status:** `local` is the only backend implemented today. The backends
+> below are planned; selecting one is an error until it ships.
 
 ## s3 (+ MinIO)
 

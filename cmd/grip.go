@@ -71,7 +71,12 @@ func runGrip(args []string, flags map[string]string) error {
 	// 3. Load state backend
 	spin = ui.NewSpinner("Loading current state")
 	spin.Start()
-	stateBackend, _ := loadBackend(loaded)
+	stateBackend, _, err := loadBackend(loaded)
+	if err != nil {
+		spin.Stop(false)
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
+		return err
+	}
 	spin.Stop(true)
 
 	// 4. Build engine
@@ -228,6 +233,10 @@ func runGrip(args []string, flags map[string]string) error {
 	})
 	close(eventCh)
 	<-renderDone
+	if applyResult == nil {
+		ui.Error(fmt.Sprintf("Apply could not start: %s", applyErr))
+		return applyErr
+	}
 
 	// Stop any dangling spinners (e.g. on partial failure)
 	spinners.Range(func(key, val interface{}) bool {

@@ -239,7 +239,7 @@ State can be stored anywhere:
 }
 ```
 
-Supported: `local`, `s3` (+ MinIO), `gcs`, `etcd`, `postgres`
+Supported today: `local` (per project, under `.gecko/state/`). Planned: `s3` (+ MinIO), `gcs`, `etcd`, `postgres`
 
 ---
 

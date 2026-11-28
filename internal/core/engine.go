@@ -300,6 +300,49 @@ func NewEngine(stack *Stack, backend StateBackend) *Engine {
 	return &Engine{stack: stack, stateBackend: backend}
 }
 
+// loadState reads this stack's state and refuses to continue with state that
+// cannot be read or that belongs to a different project. Treating either case
+// as "no state" would plan every existing resource as a create.
+func (e *Engine) loadState(ctx context.Context) (*StackState, error) {
+	st, err := e.stateBackend.Load(ctx, e.stack.Name, e.stack.Workspace)
+	if err != nil {
+		return nil, fmt.Errorf("cannot load state for %s/%s: %w", e.stack.Name, e.stack.Workspace, err)
+	}
+	if st == nil {
+		st = &StackState{StackName: e.stack.Name, Workspace: e.stack.Workspace}
+	}
+	if st.Resources == nil {
+		st.Resources = make(map[ResourceID]*ResourceState)
+	}
+	if err := CheckStateOwner(st, e.stack.Project); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// saveState stamps the state with the identity of the stack that owns it and
+// persists it.
+func (e *Engine) saveState(ctx context.Context, st *StackState) error {
+	st.Project = e.stack.Project
+	st.StackName = e.stack.Name
+	st.Workspace = e.stack.Workspace
+	return e.stateBackend.Save(ctx, e.stack.Name, e.stack.Workspace, st)
+}
+
+// CheckStateOwner reports an error when state recorded for one project is
+// about to be used by another. State written before ownership was recorded
+// (empty Project) is accepted and stamped on the next save.
+func CheckStateOwner(st *StackState, project string) error {
+	if st == nil || st.Project == "" || project == "" || st.Project == project {
+		return nil
+	}
+	return fmt.Errorf(
+		"state belongs to project %q, but this project is %q.\n"+
+			"  Two projects are pointing at the same state location. Give each its own store path.\n"+
+			"  If you renamed the project, change \"Project\" in the state file to %q",
+		st.Project, project, project)
+}
+
 // Plan computes the diff between desired and actual state
 func (e *Engine) Plan(ctx context.Context) (*PlanResult, error) {
 	result := &PlanResult{
@@ -313,9 +356,9 @@ func (e *Engine) Plan(ctx context.Context) (*PlanResult, error) {
 		return nil, fmt.Errorf("dependency resolution failed: %w", err)
 	}
 
-	currentState, err := e.stateBackend.Load(ctx, e.stack.Name, e.stack.Workspace)
+	currentState, err := e.loadState(ctx)
 	if err != nil {
-		currentState = &StackState{Resources: make(map[ResourceID]*ResourceState)}
+		return nil, err
 	}
 
 	for _, node := range nodes {
@@ -366,9 +409,9 @@ func (e *Engine) Apply(ctx context.Context, plan *PlanResult, onProgress func(Re
 		Workspace: e.stack.Workspace,
 	}
 
-	currentState, err := e.stateBackend.Load(ctx, e.stack.Name, e.stack.Workspace)
+	currentState, err := e.loadState(ctx)
 	if err != nil {
-		currentState = &StackState{Resources: make(map[ResourceID]*ResourceState)}
+		return nil, err
 	}
 
 	for _, diff := range plan.Diffs {
@@ -444,7 +487,7 @@ func (e *Engine) Apply(ctx context.Context, plan *PlanResult, onProgress func(Re
 		}
 
 		// Save state after each resource for resilience
-		_ = e.stateBackend.Save(ctx, e.stack.Name, e.stack.Workspace, currentState)
+		_ = e.saveState(ctx, currentState)
 	}
 
 	result.Duration = time.Since(start)
@@ -481,8 +524,11 @@ func (e *Engine) Refresh(ctx context.Context) (*RefreshResult, error) {
 		RefreshedAt: time.Now(),
 	}
 
-	currentState, err := e.stateBackend.Load(ctx, e.stack.Name, e.stack.Workspace)
-	if err != nil || currentState == nil || len(currentState.Resources) == 0 {
+	currentState, err := e.loadState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(currentState.Resources) == 0 {
 		return result, nil // nothing recorded yet — nothing can have drifted
 	}
 
@@ -528,7 +574,7 @@ func (e *Engine) Refresh(ctx context.Context) (*RefreshResult, error) {
 		}
 	}
 
-	if err := e.stateBackend.Save(ctx, e.stack.Name, e.stack.Workspace, currentState); err != nil {
+	if err := e.saveState(ctx, currentState); err != nil {
 		return result, fmt.Errorf("saving refreshed state: %w", err)
 	}
 	return result, nil
@@ -575,6 +621,7 @@ func providerNameForType(t ResourceType) string {
 
 // StackState holds the full serialized state for a stack+workspace
 type StackState struct {
+	Project   string // project that owns this state; guards against cross-project reuse
 	StackName string
 	Workspace string
 	Version   int

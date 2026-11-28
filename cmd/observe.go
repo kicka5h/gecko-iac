@@ -128,7 +128,12 @@ func runMolt(args []string, flags map[string]string) error {
 	// 3. Load state backend
 	spin = ui.NewSpinner("Loading current state")
 	spin.Start()
-	stateBackend, _ := loadBackend(loaded)
+	stateBackend, _, err := loadBackend(loaded)
+	if err != nil {
+		spin.Stop(false)
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
+		return err
+	}
 	spin.Stop(true)
 
 	// 4. Build destroy plan — all graph resources in reverse topological order
@@ -209,7 +214,7 @@ func runMolt(args []string, flags map[string]string) error {
 	// 7. Apply destroy plan
 	engine := core.NewEngine(loaded.Stack, stateBackend)
 	applyStart := time.Now()
-	applyResult, _ := engine.Apply(ctx, plan, func(id core.ResourceID, status core.ResourceStatus) {
+	applyResult, applyErr := engine.Apply(ctx, plan, func(id core.ResourceID, status core.ResourceStatus) {
 		rType, rName := splitResourceID(string(id))
 		label := fmt.Sprintf("%s.%s", rType, rName)
 		if status == core.StatusPending {
@@ -220,6 +225,10 @@ func runMolt(args []string, flags map[string]string) error {
 		}
 	})
 
+	if applyResult == nil {
+		ui.Error(fmt.Sprintf("Destroy could not start: %s", applyErr))
+		return applyErr
+	}
 	elapsed := time.Since(applyStart)
 	fmt.Println()
 	ui.Divider()
@@ -442,8 +451,20 @@ func runBask(args []string, flags map[string]string) error {
 	}
 
 	// 2. Load state
-	stateBackend, backendType := loadBackend(loaded)
-	stackState, _ := stateBackend.Load(ctx, loaded.Stack.Name, workspace)
+	stateBackend, backendType, err := loadBackend(loaded)
+	if err != nil {
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
+		return err
+	}
+	stackState, err := stateBackend.Load(ctx, loaded.Stack.Name, workspace)
+	if err != nil {
+		ui.Error(fmt.Sprintf("Cannot read state: %s", err))
+		return err
+	}
+	if err := core.CheckStateOwner(stackState, loaded.Stack.Project); err != nil {
+		ui.Error(err.Error())
+		return err
+	}
 	if stackState == nil {
 		stackState = &core.StackState{Resources: make(map[core.ResourceID]*core.ResourceState)}
 	}

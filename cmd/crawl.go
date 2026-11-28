@@ -78,7 +78,12 @@ func runCrawl(args []string, flags map[string]string) error {
 	// 3. Load state backend
 	spin = ui.NewSpinner("Loading current state")
 	spin.Start()
-	stateBackend, _ := loadBackend(loaded)
+	stateBackend, _, err := loadBackend(loaded)
+	if err != nil {
+		spin.Stop(false)
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
+		return err
+	}
 	spin.Stop(true)
 
 	// 4. Create engine and run plan
@@ -264,47 +269,15 @@ func splitResourceID(id string) (resourceType, name string) {
 	return id[:idx], id[idx+2:]
 }
 
-// emptyStateBackend is a no-op backend used when no real backend is available
-type emptyStateBackend struct{}
-
-func (e *emptyStateBackend) Load(_ context.Context, stackName, workspace string) (*core.StackState, error) {
-	return &core.StackState{
-		StackName: stackName,
-		Workspace: workspace,
-		Resources: make(map[core.ResourceID]*core.ResourceState),
-	}, nil
-}
-
-func (e *emptyStateBackend) Save(_ context.Context, _, _ string, _ *core.StackState) error {
-	return nil
-}
-
-func (e *emptyStateBackend) Delete(_ context.Context, _, _ string) error {
-	return nil
-}
-
-func (e *emptyStateBackend) List(_ context.Context) ([]string, error) {
-	return nil, nil
-}
-
-func (e *emptyStateBackend) Lock(_ context.Context, _, _ string) (string, error) {
-	return "noop-lock", nil
-}
-
-func (e *emptyStateBackend) Unlock(_ context.Context, _, _, _ string) error {
-	return nil
-}
-
-// loadBackend returns a state backend based on the store block in the loaded
-// stack, falling back to the default local backend, then an empty no-op backend.
-func loadBackend(loaded *lang.LoadedStack) (core.StateBackend, string) {
-	switch loaded.BackendType {
-	case "", "local":
-		if b, err := state.DefaultLocalBackend(); err == nil {
-			return b, "local"
-		}
-	}
-	// Non-local backends are not yet implemented — fall through to empty.
-	// Future: wire s3, etcd, postgres backends here.
-	return &emptyStateBackend{}, loaded.BackendType
+// loadBackend opens the state backend the project's store block asks for.
+// It returns an error instead of falling back to anything else: planning or
+// applying without the real state would treat existing resources as new.
+func loadBackend(loaded *lang.LoadedStack) (core.StateBackend, string, error) {
+	return state.Open(state.Options{
+		Type:       loaded.BackendType,
+		Config:     loaded.BackendConfig,
+		ProjectDir: loaded.ProjectDir,
+		StackName:  loaded.Stack.Name,
+		Workspace:  loaded.Stack.Workspace,
+	})
 }

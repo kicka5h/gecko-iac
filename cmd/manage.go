@@ -319,16 +319,32 @@ func runBurrow(args []string, flags map[string]string) error {
 	spin = ui.NewSpinner("Writing resource to Gecko state")
 	spin.Start()
 
-	backend, backendType := loadBackend(loaded)
+	backend, backendType, err := loadBackend(loaded)
+	if err != nil {
+		spin.Stop(false)
+		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
+		return err
+	}
 	stackName := loaded.Stack.Name
 	if lockID, lockErr := backend.Lock(ctx, stackName, workspace); lockErr == nil {
 		defer func() { _ = backend.Unlock(ctx, stackName, workspace, lockID) }()
 	}
 
 	st, err := backend.Load(ctx, stackName, workspace)
-	if err != nil || st == nil {
+	if err != nil {
+		spin.Stop(false)
+		ui.Error(fmt.Sprintf("Cannot read state: %s", err))
+		return err
+	}
+	if st == nil {
 		st = &core.StackState{StackName: stackName, Workspace: workspace}
 	}
+	if err := core.CheckStateOwner(st, loaded.Stack.Project); err != nil {
+		spin.Stop(false)
+		ui.Error(err.Error())
+		return err
+	}
+	st.Project = loaded.Stack.Project
 	if st.Resources == nil {
 		st.Resources = make(map[core.ResourceID]*core.ResourceState)
 	}

@@ -1,6 +1,6 @@
 // Package state provides state backend implementations for Gecko.
-// The local backend stores state in JSON files under ~/.gecko/state/.
-// Remote backends (S3, GCS, etcd) can be implemented by satisfying core.StateBackend.
+// The local backend stores state as JSON files in a directory chosen per
+// project (see Open). Other backends satisfy core.StateBackend.
 package state
 
 import (
@@ -22,10 +22,11 @@ type LocalBackend struct {
 	locks   map[string]string // key -> lockID
 }
 
-// NewLocalBackend creates a state backend rooted at baseDir
+// NewLocalBackend creates a state backend rooted at baseDir. The directory is
+// created on first write, so read-only commands leave no trace on disk.
 func NewLocalBackend(baseDir string) (*LocalBackend, error) {
-	if err := os.MkdirAll(baseDir, 0700); err != nil {
-		return nil, fmt.Errorf("failed to create state dir %s: %w", baseDir, err)
+	if baseDir == "" {
+		return nil, fmt.Errorf("state directory is empty")
 	}
 	return &LocalBackend{
 		baseDir: baseDir,
@@ -33,18 +34,17 @@ func NewLocalBackend(baseDir string) (*LocalBackend, error) {
 	}, nil
 }
 
-// DefaultLocalBackend returns a backend at ~/.gecko/state/
-func DefaultLocalBackend() (*LocalBackend, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(home, ".gecko", "state")
-	return NewLocalBackend(dir)
+func (b *LocalBackend) stateFile(stackName, workspace string) string {
+	return filepath.Join(b.baseDir, fileName(stackName, workspace))
 }
 
-func (b *LocalBackend) stateFile(stackName, workspace string) string {
-	return filepath.Join(b.baseDir, fmt.Sprintf("%s.%s.json", stackName, workspace))
+// checkNames validates both parts of a state key before they reach the
+// filesystem.
+func checkNames(stackName, workspace string) error {
+	if err := ValidateName("stack", stackName); err != nil {
+		return err
+	}
+	return ValidateName("workspace", workspace)
 }
 
 func (b *LocalBackend) lockKey(stackName, workspace string) string {
@@ -53,6 +53,9 @@ func (b *LocalBackend) lockKey(stackName, workspace string) string {
 
 // Load reads state from disk
 func (b *LocalBackend) Load(_ context.Context, stackName, workspace string) (*core.StackState, error) {
+	if err := checkNames(stackName, workspace); err != nil {
+		return nil, err
+	}
 	path := b.stateFile(stackName, workspace)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -67,7 +70,8 @@ func (b *LocalBackend) Load(_ context.Context, stackName, workspace string) (*co
 	}
 	var state core.StackState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, fmt.Errorf("failed to parse state file %s: %w", path, err)
+		return nil, fmt.Errorf("state file %s is not valid JSON (%w).\n"+
+			"  Restore it from a backup or repair it by hand; Gecko will not continue with state it cannot read", path, err)
 	}
 	if state.Resources == nil {
 		state.Resources = make(map[core.ResourceID]*core.ResourceState)
@@ -77,6 +81,9 @@ func (b *LocalBackend) Load(_ context.Context, stackName, workspace string) (*co
 
 // Save writes state atomically to disk
 func (b *LocalBackend) Save(_ context.Context, stackName, workspace string, state *core.StackState) error {
+	if err := checkNames(stackName, workspace); err != nil {
+		return err
+	}
 	state.UpdatedAt = time.Now()
 	state.Version++
 
@@ -85,6 +92,9 @@ func (b *LocalBackend) Save(_ context.Context, stackName, workspace string, stat
 		return fmt.Errorf("failed to marshal state: %w", err)
 	}
 
+	if err := os.MkdirAll(b.baseDir, 0700); err != nil {
+		return fmt.Errorf("failed to create state dir %s: %w", b.baseDir, err)
+	}
 	path := b.stateFile(stackName, workspace)
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
@@ -99,6 +109,9 @@ func (b *LocalBackend) Save(_ context.Context, stackName, workspace string, stat
 
 // Delete removes all state for a stack+workspace
 func (b *LocalBackend) Delete(_ context.Context, stackName, workspace string) error {
+	if err := checkNames(stackName, workspace); err != nil {
+		return err
+	}
 	path := b.stateFile(stackName, workspace)
 	err := os.Remove(path)
 	if os.IsNotExist(err) {
@@ -127,6 +140,9 @@ func (b *LocalBackend) List(_ context.Context) ([]string, error) {
 
 // Lock acquires an advisory lock
 func (b *LocalBackend) Lock(_ context.Context, stackName, workspace string) (string, error) {
+	if err := checkNames(stackName, workspace); err != nil {
+		return "", err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -139,6 +155,7 @@ func (b *LocalBackend) Lock(_ context.Context, stackName, workspace string) (str
 	b.locks[key] = lockID
 
 	// Write lock file to disk for cross-process locking
+	_ = os.MkdirAll(b.baseDir, 0700)
 	lockPath := b.stateFile(stackName, workspace) + ".lock"
 	lockData := fmt.Sprintf(`{"lockID":%q,"acquired":%q}`, lockID, time.Now().Format(time.RFC3339))
 	_ = os.WriteFile(lockPath, []byte(lockData), 0600)
