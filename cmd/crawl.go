@@ -69,6 +69,7 @@ func runCrawl(args []string, flags map[string]string) error {
 		return err
 	}
 	spin.Stop(true)
+	notePinnedSnacks(loaded)
 
 	// 2. Instantiate and configure providers
 	secretResolver := secretResolverFor(loaded)

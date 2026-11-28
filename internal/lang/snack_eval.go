@@ -107,13 +107,20 @@ func (e *Evaluator) EvalSnack(si *SnackImport) (*SnackInstance, error) {
 	}
 	e.snackAliases[si.Name] = si.Pos
 
-	cacheDir := CacheDir()
 	callerDir := filepath.Dir(e.filename)
+	fetcher := e.snackFetcher
+	if fetcher == nil {
+		fetcher = NewSnackFetcher(LockPathFor(callerDir))
+	}
 
-	// 1. Fetch the snack source
-	data, src, err := FetchSnack(si.Source, callerDir, cacheDir)
+	// 1. Fetch the snack source. Remote sources are checked against, or
+	// recorded in, the project's lock file.
+	data, src, err := fetcher.Fetch(si.Source, callerDir)
 	if err != nil {
 		return nil, fmt.Errorf("snack %q: %w", si.Name, err)
+	}
+	if src != nil && src.Pinned {
+		e.result.SnacksPinned = append(e.result.SnacksPinned, si.Source)
 	}
 
 	// 2. Parse the .snack file

@@ -253,21 +253,16 @@ end
 }
 
 func TestRemoteSnackNeedsGrantForEnvFileAndSecret(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
 	t.Setenv("GECKO_TEST_TOKEN", "from-env")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `export "r"
+	url := serveSnack(t, func() string {
+		return `export "r"
   spawn "proxmox:vm" as "x"
     a: env("GECKO_TEST_TOKEN")
   end
 end
-`)
-	}))
-	defer srv.Close()
-	url := srv.URL + "/r.snack"
+`
+	})
 
 	_, errs := evalProject(t, map[string]string{
 		"main.scute": fmt.Sprintf("snack \"r\" from %q\nend\n", url),
@@ -286,4 +281,131 @@ end
 		"main.scute": fmt.Sprintf("snack \"r\" from %q\n  grant: [\"network\"]\nend\n", url),
 	})
 	wantError(t, errs, `unknown capability "network"`)
+}
+
+// serveSnack serves whatever body() returns over HTTPS, points the snack
+// HTTP client at the test server, and isolates the snack cache.
+func serveSnack(t *testing.T, body func() string) string {
+	t.Helper()
+	t.Setenv(EnvSnackCache, t.TempDir())
+	t.Setenv(EnvFrozenLock, "")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, body())
+	}))
+	prev := snackHTTPClient
+	snackHTTPClient = srv.Client()
+	t.Cleanup(func() {
+		snackHTTPClient = prev
+		srv.Close()
+	})
+	return srv.URL + "/r.snack"
+}
+
+const snackV1 = "export \"r\"\n  spawn \"proxmox:vm\" as \"x\"\n    a: 1\n  end\nend\n"
+const snackV2 = "export \"r\"\n  spawn \"proxmox:vm\" as \"x\"\n    a: 2\n  end\nend\n"
+
+func TestRemoteSnackIsPinnedAndChangedContentIsRefused(t *testing.T) {
+	content := snackV1
+	fetches := 0
+	url := serveSnack(t, func() string { fetches++; return content })
+
+	dir := t.TempDir()
+	files := map[string]string{"main.scute": fmt.Sprintf("snack \"r\" from %q\nend\n", url)}
+
+	// First use records the hash.
+	res, errs := evalProjectIn(t, dir, files)
+	mustNoErrors(t, errs)
+	if len(res.SnacksPinned) != 1 {
+		t.Fatalf("first use should report the new pin, got %v", res.SnacksPinned)
+	}
+	lock, err := ReadLockFile(filepath.Join(dir, LockFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := lock.Snacks[url]
+	if !ok || entry.SHA256 != hashBytes([]byte(snackV1)) || entry.Size != len(snackV1) {
+		t.Fatalf("lock entry = %+v", entry)
+	}
+
+	// Second use is served from the cache: no network, no new pin.
+	res, errs = evalProjectIn(t, dir, files)
+	mustNoErrors(t, errs)
+	if fetches != 1 || len(res.SnacksPinned) != 0 {
+		t.Errorf("pinned snack should come from the cache: fetches=%d pinned=%v", fetches, res.SnacksPinned)
+	}
+
+	// The source now serves different content. With the cache gone (another
+	// machine, a fresh CI runner) the fetch must be refused, not trusted.
+	content = snackV2
+	t.Setenv(EnvSnackCache, t.TempDir())
+	_, errs = evalProjectIn(t, dir, files)
+	wantError(t, errs, "has changed since it was locked")
+
+	// A tampered cache entry is not trusted either: it is re-fetched and the
+	// re-fetched content is checked against the pin.
+	content = snackV1
+	cache := t.TempDir()
+	t.Setenv(EnvSnackCache, cache)
+	if err := os.WriteFile(filepath.Join(cache, entry.SHA256+".snack"), []byte(snackV2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, errs = evalProjectIn(t, dir, files)
+	mustNoErrors(t, errs)
+	if got := resource(t, res, "r-x").Args.Inputs["a"]; fmt.Sprint(got) != "1" {
+		t.Errorf("tampered cache content was used: a = %v", got)
+	}
+
+	// Only an explicit update moves the pin.
+	content = snackV2
+	f := &SnackFetcher{CacheDir: t.TempDir(), LockPath: filepath.Join(dir, LockFileName), Update: true}
+	if _, src, err := f.Fetch(url, dir); err != nil || !src.Pinned {
+		t.Fatalf("update: err=%v src=%+v", err, src)
+	}
+	lock, _ = ReadLockFile(filepath.Join(dir, LockFileName))
+	if lock.Snacks[url].SHA256 != hashBytes([]byte(snackV2)) {
+		t.Errorf("update did not move the pin: %+v", lock.Snacks[url])
+	}
+}
+
+func TestFrozenLockRefusesUnpinnedSnack(t *testing.T) {
+	url := serveSnack(t, func() string { return snackV1 })
+	t.Setenv(EnvFrozenLock, "1")
+	dir := t.TempDir()
+	_, errs := evalProjectIn(t, dir, map[string]string{
+		"main.scute": fmt.Sprintf("snack \"r\" from %q\nend\n", url),
+	})
+	wantError(t, errs, "is not in")
+	if _, err := os.Stat(filepath.Join(dir, LockFileName)); err == nil {
+		t.Error("a frozen run must not create a lock file")
+	}
+}
+
+func TestPlainHTTPSnackIsRefused(t *testing.T) {
+	_, errs := evalProject(t, map[string]string{
+		"main.scute": "snack \"r\" from \"http://example.invalid/r.snack\"\nend\n",
+	})
+	wantError(t, errs, "plain HTTP")
+}
+
+func TestOversizedSnackIsRefused(t *testing.T) {
+	big := strings.Repeat("#", maxSnackBytes+10)
+	url := serveSnack(t, func() string { return big })
+	_, errs := evalProject(t, map[string]string{
+		"main.scute": fmt.Sprintf("snack \"r\" from %q\nend\n", url),
+	})
+	wantError(t, errs, "larger than")
+}
+
+func TestLockFileIsSharedByTheWholeProject(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".gecko"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "network", "prod")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := LockPathFor(sub), filepath.Join(root, LockFileName); got != want {
+		t.Errorf("LockPathFor = %s, want %s", got, want)
+	}
 }

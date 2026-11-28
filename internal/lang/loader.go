@@ -30,6 +30,7 @@ type LoadedStack struct {
 	BackendConfig map[string]interface{} // backend-specific config fields
 	ProjectDir    string                 // absolute path to the project root
 	StackDir      string                 // directory the stack's files were loaded from
+	SnacksPinned  []string               // remote snacks recorded in gecko.lock by this load
 }
 
 // LoadProject finds, parses, and evaluates all .scute files for a workspace,
@@ -66,7 +67,7 @@ func LoadProject(opts LoadOptions) (*LoadedStack, error) {
 		)
 	}
 
-	merged, allErrors := evalFiles(files, workspace, opts.VarOverrides)
+	merged, allErrors := evalFiles(files, workspace, opts.VarOverrides, filepath.Join(dir, LockFileName))
 
 	if countHardErrors(allErrors) > 0 {
 		return nil, combineErrors(allErrors)
@@ -95,13 +96,14 @@ func LoadProject(opts LoadOptions) (*LoadedStack, error) {
 		BackendConfig: merged.BackendConfig,
 		ProjectDir:    dir,
 		StackDir:      stackDir,
+		SnacksPinned:  merged.SnacksPinned,
 	}, nil
 }
 
 // evalFiles parses every file of a workspace and evaluates them as one
 // program, so a mark, camouflage value or resource declared in one file can
 // be used in any other.
-func evalFiles(files []string, workspace string, overrides map[string]string) (*EvalResult, []error) {
+func evalFiles(files []string, workspace string, overrides map[string]string, lockPath string) (*EvalResult, []error) {
 	empty := &EvalResult{Outputs: make(map[string]Value), Vars: make(map[string]Value)}
 	if len(files) == 0 {
 		return empty, nil
@@ -131,6 +133,9 @@ func evalFiles(files []string, workspace string, overrides map[string]string) (*
 	eval.result.Workspace = workspace
 	eval.scope.set("workspace", StringVal{V: workspace})
 	eval.SetOverrides(overrides)
+	if lockPath != "" {
+		eval.SetSnackFetcher(NewSnackFetcher(lockPath))
+	}
 	return eval.Eval(program)
 }
 
@@ -432,7 +437,7 @@ func Check(projectDir, workspace string) *CheckResult {
 	// Then evaluate, which is what finds undefined references, wrong types,
 	// duplicate names and broken snack imports. No provider is contacted.
 	if parsedCleanly && len(files) > 0 {
-		evaluated, errs := evalFiles(files, workspace, nil)
+		evaluated, errs := evalFiles(files, workspace, nil, "")
 		result.Errors = append(result.Errors, errs...)
 		result.Evaluated = evaluated
 	}

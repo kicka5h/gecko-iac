@@ -60,6 +60,7 @@ func runGrip(args []string, flags map[string]string) error {
 		return err
 	}
 	spin.Stop(true)
+	notePinnedSnacks(loaded)
 
 	// 2. Configure providers
 	secretResolver := secretResolverFor(loaded)

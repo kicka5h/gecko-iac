@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/gecko-iac/gecko/internal/core"
+	"github.com/gecko-iac/gecko/internal/lang"
 	"github.com/gecko-iac/gecko/internal/ui"
 )
 
@@ -74,4 +75,12 @@ func notImplemented(name, instead string) error {
 	}
 	fmt.Println()
 	return fmt.Errorf("gecko %s is not implemented", name)
+}
+
+// notePinnedSnacks tells the user when loading the project recorded remote
+// snacks in gecko.lock for the first time, since that is a trust decision.
+func notePinnedSnacks(loaded *lang.LoadedStack) {
+	for _, source := range loaded.SnacksPinned {
+		ui.Warn(fmt.Sprintf("Pinned new remote snack %s in %s. Review it and commit the lock file.", source, lang.LockFileName))
+	}
 }

@@ -389,6 +389,43 @@ end
 `grant: ["file"]`, a remote snack may read files inside the importing file's
 directory.
 
+### Remote snacks are pinned
+
+A remote snack is code that runs with your credentials, so Gecko pins it. The
+first time a project uses a remote source, its SHA-256 is written to
+`gecko.lock` in the project root. After that, only content with that hash is
+accepted for the source:
+
+```json
+{
+  "version": 1,
+  "snacks": {
+    "https://example.com/postgres.snack": {
+      "url": "https://example.com/postgres.snack",
+      "sha256": "9f2c...",
+      "size": 1840
+    }
+  }
+}
+```
+
+- Commit `gecko.lock`. Everyone on the project, and CI, then evaluates the
+  same snack code.
+- If a source later serves different content, including under the same tag,
+  evaluation stops with both hashes. `gecko snack update <source>` is the only
+  way to accept the new content.
+- Set `GECKO_FROZEN_LOCK=1` in CI. A remote snack that is not already in the
+  lock file is then an error instead of being trusted on first sight.
+- Only `https://` is accepted (`gitea://`, `github://` and `snack:` resolve to
+  HTTPS). A download larger than 1 MiB is rejected.
+- Downloads are cached by content hash in the user cache directory
+  (`~/.cache/gecko/snacks` on Linux, `%LocalAppData%\gecko\snacks` on
+  Windows, or `$GECKO_SNACK_CACHE`), so a pinned project evaluates offline.
+  Deleting the cache is always safe.
+
+Local snacks are not pinned: they are files in your repository and are
+versioned with it.
+
 ## secret()
 
 Reference a secret managed by `gecko hide`:

@@ -96,6 +96,9 @@ type EvalResult struct {
 	Vars          map[string]Value
 	BackendType   string                 // from store block, e.g. "local", "s3"
 	BackendConfig map[string]interface{} // from store block fields
+	// SnacksPinned lists remote snack sources this evaluation recorded in
+	// the lock file for the first time.
+	SnacksPinned []string
 }
 
 // ProviderResult is an evaluated provider configuration
@@ -136,6 +139,8 @@ type Evaluator struct {
 	sandbox *snackSandbox
 	// snackAliases records the import aliases already used in this file.
 	snackAliases map[string]Pos
+	// snackFetcher overrides how snack sources are fetched and pinned.
+	snackFetcher *SnackFetcher
 
 	// overrides holds mark values given on the command line (--var). They
 	// take precedence over GECKO_VAR_<NAME> and over defaults.
@@ -144,6 +149,10 @@ type Evaluator struct {
 	// declared remembers where each name was declared, to report duplicates.
 	declared map[string]Pos
 }
+
+// SetSnackFetcher overrides how snack sources are fetched and pinned. By
+// default they are pinned in the gecko.lock of the enclosing project.
+func (e *Evaluator) SetSnackFetcher(f *SnackFetcher) { e.snackFetcher = f }
 
 // SetOverrides supplies mark values from the command line.
 func (e *Evaluator) SetOverrides(overrides map[string]string) {

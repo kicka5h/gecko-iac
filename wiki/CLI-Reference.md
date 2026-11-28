@@ -193,6 +193,30 @@ Manage the stacks, workspaces and state files of a project. See
 
 Use `--stack` and `--workspace` to choose which state a subcommand acts on.
 
+## gecko snack
+
+Manage snack modules. Remote snacks are pinned by content hash in `gecko.lock`
+(see the Scute Language Reference).
+
+```bash
+gecko snack add https://example.com/postgres.snack   # fetch, show exports, pin
+gecko snack list                                     # local snacks and pins
+gecko snack info ./modules/web.snack                 # params, spawns, emits (does not pin)
+gecko snack update https://example.com/postgres.snack   # accept new content for one source
+gecko snack update --all                             # re-fetch every pinned source
+gecko snack verify                                   # parse local snacks, check cached copies against the lock
+gecko snack verify --fetch                           # also download each pinned source again and compare
+gecko snack new web                                  # scaffold web.snack
+```
+
+`gecko snack update` is the only command that changes an existing pin.
+`gecko snack verify` exits non-zero when anything fails, so it can gate CI.
+
+| Environment variable | Effect |
+|---|---|
+| `GECKO_FROZEN_LOCK=1` | A remote snack that is not in `gecko.lock` is an error |
+| `GECKO_SNACK_CACHE` | Directory for downloaded snacks |
+
 ## gecko cross
 
 Import existing Terraform or Pulumi state into Scute.
