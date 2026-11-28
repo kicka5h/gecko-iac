@@ -128,20 +128,48 @@ Flags:
 
 ## gecko hide
 
-Manage encrypted secrets.
+Manage this project's encrypted secrets.
 
 ```bash
-# Set a secret
-gecko hide set --key grafana.admin.password --value supersecret
+# Store a secret. The value comes from stdin or a hidden prompt.
+printf '%s' "$GRAFANA_PW" | gecko hide set grafana.admin.password
 
-# List all secrets
-gecko hide
+# Store a value that only applies in one workspace
+gecko hide set db.password --workspace prod
+
+# Print a secret (value only, so it can be piped)
+gecko hide get grafana.admin.password
+
+# List keys and scopes. Values are never listed.
+gecko hide list
 
 # Delete a secret
-gecko hide delete --key grafana.admin.password
+gecko hide delete grafana.admin.password
+
+# Change the store's passphrase
+gecko hide rekey
 ```
 
-Secrets are encrypted with AES-256-GCM and stored in `.gecko/secrets.enc`. Environment variable fallback: `GECKO_SECRET_<KEY>` (uppercase, dots become underscores).
+**Where secrets live.** Each project has its own store at
+`<project>/.gecko/secrets.gecko`, or at `$GECKO_SECRETS_FILE` if set. Stores
+are independent: each has its own passphrase and its own salt, so opening one
+project's secrets does not open another's. `gecko hatch` ignores the file in
+version control by default.
+
+**Scopes.** A secret is project-wide unless `--workspace` scopes it to one
+workspace. A workspace value overrides the project-wide value of the same key.
+
+**Passphrase.** Taken from `$GECKO_SECRETS_PASSPHRASE`, then the first line of
+the file named by `$GECKO_SECRETS_PASSPHRASE_FILE`, then a prompt. Without a
+terminal and without either variable, the command fails.
+
+**Format.** AES-256-GCM, with the key derived from the passphrase by
+PBKDF2-HMAC-SHA256 (600,000 iterations) and a random salt that changes on
+every save. The file carries a format version; stores in the original format
+are read and rewritten in the current one on the next change.
+
+**Environment fallback.** A key missing from the store is read from
+`GECKO_SECRET_<KEY>` (uppercase; dots and dashes become underscores).
 
 ## gecko clutch
 

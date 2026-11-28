@@ -94,6 +94,9 @@ func runHatch(args []string, flags map[string]string) error {
 	spin.Start()
 	time.Sleep(300 * time.Millisecond)
 	_ = os.MkdirAll(filepath.Join(".gecko", "state"), 0700)
+	// Keep state, saved plans and the secrets store out of version control
+	// by default, whatever tool the project uses to ignore files.
+	_ = os.WriteFile(filepath.Join(".gecko", ".gitignore"), []byte("state/\nplans/\nsecrets.gecko\n"), 0644)
 	spin.Stop(true)
 
 	fmt.Println()
@@ -292,8 +295,9 @@ func writeGeckoIgnore() {
 	content := `# Gecko ignore file
 # Files and directories to exclude from gecko operations
 
-# State files (managed by gecko)
+# State files and the secrets store (managed by gecko)
 .gecko/state/
+.gecko/secrets.gecko
 
 # Local development overrides
 *.local.json
