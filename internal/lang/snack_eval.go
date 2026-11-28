@@ -186,7 +186,7 @@ func (e *Evaluator) EvalSnack(si *SnackImport) (*SnackInstance, error) {
 	var paramDeps []core.ResourceID
 	for _, pd := range export.Params {
 		declared[pd.Name] = true
-		var val Value = NullVal{}
+		var val Value
 		if override, ok := overrides[pd.Name]; ok {
 			val = e.evalExpr(override.Value)
 			e.gatherDeps(override.Value, &paramDeps)
