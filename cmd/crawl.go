@@ -67,6 +67,10 @@ func runCrawl(args []string, flags map[string]string) error {
 	spin.Stop(true)
 
 	// 2. Instantiate and configure providers
+	secretResolver := secretResolverFor(loaded)
+	if err := resolveHabitatSecrets(loaded, secretResolver); err != nil {
+		return err
+	}
 	spin = ui.NewSpinner("Configuring providers")
 	spin.Start()
 	warnings := registerProviders(ctx, loaded)

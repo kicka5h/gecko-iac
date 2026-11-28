@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -293,11 +294,35 @@ type ApplyResult struct {
 type Engine struct {
 	stack        *Stack
 	stateBackend StateBackend
+	secrets      SecretResolver
 }
+
+// SetSecretResolver tells the engine how to turn secret("key") placeholders
+// into values. Secrets are resolved only for the call into a provider; state
+// and plans keep the placeholder.
+func (e *Engine) SetSecretResolver(r SecretResolver) { e.secrets = r }
 
 // NewEngine creates a new execution engine for a stack
 func NewEngine(stack *Stack, backend StateBackend) *Engine {
 	return &Engine{stack: stack, stateBackend: backend}
+}
+
+// providerArgs returns the arguments to hand to a provider: references must
+// all be resolved by now, and secret placeholders are replaced with values.
+func (e *Engine) providerArgs(args ResourceArgs, pending []string) (ResourceArgs, error) {
+	if len(pending) > 0 {
+		return args, fmt.Errorf("cannot resolve %s: the referenced resource has no such field or output",
+			strings.Join(pending, ", "))
+	}
+	if !ContainsSecret(args.Inputs) {
+		return args, nil
+	}
+	resolved, err := ResolveSecrets(args.Inputs, e.secrets)
+	if err != nil {
+		return args, err
+	}
+	args.Inputs = resolved.(Inputs)
+	return args, nil
 }
 
 // loadState reads this stack's state and refuses to continue with state that
@@ -361,6 +386,7 @@ func (e *Engine) Plan(ctx context.Context) (*PlanResult, error) {
 		return nil, err
 	}
 
+	refs := newRefSource(currentState)
 	for _, node := range nodes {
 		current := currentState.Resources[node.ID]
 		providerName := providerNameForType(node.Args.Type)
@@ -369,7 +395,13 @@ func (e *Engine) Plan(ctx context.Context) (*PlanResult, error) {
 			return nil, fmt.Errorf("no provider registered for %s", node.Args.Type)
 		}
 
-		diff, err := p.Diff(ctx, current, node.Args)
+		// Fill in references to other resources. Anything still pending is
+		// an output that only exists after apply.
+		args := node.Args
+		args.Inputs, _ = refs.resolveRefs(node.Args.Inputs)
+		refs.record(node.ID, args.Inputs)
+
+		diff, err := p.Diff(ctx, current, args)
 		if err != nil {
 			return nil, fmt.Errorf("diff failed for %s: %w", node.ID, err)
 		}
@@ -414,11 +446,19 @@ func (e *Engine) Apply(ctx context.Context, plan *PlanResult, onProgress func(Re
 		return nil, err
 	}
 
+	refs := newRefSource(currentState)
 	for _, diff := range plan.Diffs {
 		node, ok := e.stack.Graph.Nodes[diff.ResourceID]
 		if !ok {
 			continue
 		}
+
+		// Resolve references now, when the resources this one depends on
+		// have been applied and their outputs are in state.
+		args := node.Args
+		var pending []string
+		args.Inputs, pending = refs.resolveRefs(node.Args.Inputs)
+		refs.record(node.ID, args.Inputs)
 
 		providerName := providerNameForType(node.Args.Type)
 		p, ok := e.stack.GetProvider(providerName)
@@ -439,22 +479,30 @@ func (e *Engine) Apply(ctx context.Context, plan *PlanResult, onProgress func(Re
 			if onProgress != nil {
 				onProgress(diff.ResourceID, StatusCreating)
 			}
-			newState, applyErr = p.Create(ctx, node.Args)
+			var callArgs ResourceArgs
+			if callArgs, applyErr = e.providerArgs(args, pending); applyErr == nil {
+				newState, applyErr = p.Create(ctx, callArgs)
+			}
 
 		case ChangeUpdate:
 			current := currentState.Resources[diff.ResourceID]
 			if onProgress != nil {
 				onProgress(diff.ResourceID, StatusUpdating)
 			}
-			newState, applyErr = p.Update(ctx, current, node.Args)
+			var callArgs ResourceArgs
+			if callArgs, applyErr = e.providerArgs(args, pending); applyErr == nil {
+				newState, applyErr = p.Update(ctx, current, callArgs)
+			}
 
 		case ChangeReplace:
 			current := currentState.Resources[diff.ResourceID]
-			if current != nil {
+			var callArgs ResourceArgs
+			// Check that the replacement can be built before deleting anything.
+			if callArgs, applyErr = e.providerArgs(args, pending); applyErr == nil && current != nil {
 				applyErr = p.Delete(ctx, current)
 			}
 			if applyErr == nil {
-				newState, applyErr = p.Create(ctx, node.Args)
+				newState, applyErr = p.Create(ctx, callArgs)
 			}
 
 		case ChangeDelete:
@@ -478,6 +526,9 @@ func (e *Engine) Apply(ctx context.Context, plan *PlanResult, onProgress func(Re
 		}
 
 		if newState != nil {
+			// Record what was declared: references filled in, secrets still
+			// as placeholders, so no secret value is written to state.
+			newState.Inputs = args.Inputs
 			newState.UpdatedAt = time.Now()
 			currentState.Resources[diff.ResourceID] = newState
 		}
@@ -596,6 +647,11 @@ func driftChanges(stored, live Inputs) []FieldChange {
 		liveVal, ok := live[f]
 		if !ok {
 			changes = append(changes, FieldChange{Field: f, Kind: ChangeDelete, OldValue: storedVal})
+			continue
+		}
+		// A stored secret is a placeholder, the live value is the secret
+		// itself; the two can never match and say nothing about drift.
+		if ContainsSecret(storedVal) {
 			continue
 		}
 		// String comparison tolerates int/float64 wobble from JSON state round-trips.

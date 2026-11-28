@@ -154,8 +154,11 @@ func runBurrow(args []string, flags map[string]string) error {
 		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
 		return err
 	}
-	warnings := registerProviders(ctx, loaded)
 	spin.Stop(true)
+	if err := resolveHabitatSecrets(loaded, secretResolverFor(loaded)); err != nil {
+		return err
+	}
+	warnings := registerProviders(ctx, loaded)
 	for _, w := range warnings {
 		ui.Warn(w)
 	}

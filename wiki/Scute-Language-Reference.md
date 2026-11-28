@@ -189,6 +189,15 @@ end
 
 `@name` alone refers to the resource ID itself (useful in `needs:`).
 
+Gecko fills references in when it plans and applies:
+
+- A reference to a field the other resource declares (`@ns.name`) is resolved
+  while planning, so the plan shows the real value.
+- A reference to something only the provider knows (an assigned address, an
+  ID) is resolved during apply, after the other resource exists.
+- If the other resource has no such field or output, the resource that refers
+  to it fails and nothing is sent to its provider.
+
 ---
 
 ## String interpolation
@@ -257,14 +266,33 @@ end
 
 ## secret()
 
-Reference an encrypted secret managed by `gecko hide`:
+Reference a secret managed by `gecko hide`:
 
 ```scute
+habitat "proxmox"
+  token: secret("proxmox.api.token")
+end
+
+spawn "proxmox:vm" as "db"
   password: secret("db.password")
-  api_key:  secret("stripe.api_key")
+  dsn:      "postgres://app:#{secret("db.password")}@db/app"
+end
 ```
 
-Falls back to the environment variable `GECKO_SECRET_<KEY>` (uppercased, dots replaced with underscores).
+Secrets are looked up in the project's store for the current workspace, then
+project-wide, then in the environment variable `GECKO_SECRET_<KEY>`
+(uppercase; dots and dashes become underscores). A project with no store file
+uses the environment only, which suits CI.
+
+How secrets are handled:
+
+- The value is fetched only when Gecko calls the provider. Plans and the
+  state file keep a placeholder, so no secret value is written to disk.
+- A secret that cannot be found stops the resource (or the habitat) before
+  anything is sent to the provider.
+- Because state holds a placeholder, changing a secret's value alone does not
+  show up as a change in `gecko crawl`. Change another field, or replace the
+  resource, to push a rotated secret.
 
 ---
 

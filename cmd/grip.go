@@ -60,6 +60,10 @@ func runGrip(args []string, flags map[string]string) error {
 	spin.Stop(true)
 
 	// 2. Configure providers
+	secretResolver := secretResolverFor(loaded)
+	if err := resolveHabitatSecrets(loaded, secretResolver); err != nil {
+		return err
+	}
 	spin = ui.NewSpinner("Configuring providers")
 	spin.Start()
 	warnings := registerProviders(ctx, loaded)
@@ -81,6 +85,7 @@ func runGrip(args []string, flags map[string]string) error {
 
 	// 4. Build engine
 	engine := core.NewEngine(loaded.Stack, stateBackend)
+	engine.SetSecretResolver(secretResolver)
 
 	// 5. Compute or load plan
 	var plan *core.PlanResult
