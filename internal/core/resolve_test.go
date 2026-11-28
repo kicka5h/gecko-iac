@@ -17,6 +17,7 @@ type recProvider struct {
 	deleted []string
 	outputs map[string]Outputs
 	fail    map[string]error
+	invalid map[string]error
 }
 
 func newRecProvider() *recProvider {
@@ -28,7 +29,7 @@ func (p *recProvider) Name() string                                            {
 func (p *recProvider) Version() string                                         { return "test" }
 func (p *recProvider) SupportedTypes() []ResourceType                          { return nil }
 func (p *recProvider) Configure(context.Context, map[string]interface{}) error { return nil }
-func (p *recProvider) Validate(context.Context, ResourceArgs) error            { return nil }
+func (p *recProvider) Validate(_ context.Context, a ResourceArgs) error        { return p.invalid[a.Name] }
 func (p *recProvider) Create(_ context.Context, a ResourceArgs) (*ResourceState, error) {
 	if err := p.fail[a.Name]; err != nil {
 		return nil, err

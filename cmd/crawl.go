@@ -237,6 +237,7 @@ func runCrawl(args []string, flags map[string]string) error {
 
 	// Summary
 	ui.PlanSummary(plan.Adds, plan.Updates, plan.Destroys)
+	printBlocked(plan)
 
 	fmt.Printf("  %s%sNote:%s Gecko will make the changes above when you run %sgecko grip%s\n\n",
 		ui.GeckoMuted, ui.Italic, ui.Reset,

@@ -3,7 +3,8 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"strings"
+	"os"
+	"os/signal"
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
@@ -33,7 +34,10 @@ Protected resources will be skipped unless --force is used.`,
 }
 
 func runMolt(args []string, flags map[string]string) error {
-	ctx := context.Background()
+	// Ctrl-C stops the run between resources; what was already destroyed is
+	// saved to state first.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopSignals()
 
 	ui.PrintBannerSmall("molt")
 
@@ -78,41 +82,29 @@ func runMolt(args []string, flags map[string]string) error {
 	}
 	spin.Stop(true)
 
-	// 4. Build destroy plan — all graph resources in reverse topological order
+	// 4. Build the destroy plan from state, so resources whose declaration
+	// was already removed are destroyed too. Dependents go first.
 	spin = ui.NewSpinner("Building destroy plan")
 	spin.Start()
-
-	nodes, err := loaded.Stack.Graph.TopologicalSort()
+	engine := core.NewEngine(loaded.Stack, stateBackend)
+	engine.SetForce(flagSet(flags, "force") || flagSet(flags, "f"))
+	plan, err := engine.PlanDestroy(ctx, target)
 	if err != nil {
 		spin.Stop(false)
-		ui.Error(fmt.Sprintf("Dependency resolution failed: %s", err))
+		ui.Error(fmt.Sprintf("Could not build the destroy plan: %s", err))
 		return err
 	}
-
-	// Reverse: destroy dependents before dependencies
-	for i, j := 0, len(nodes)-1; i < j; i, j = i+1, j-1 {
-		nodes[i], nodes[j] = nodes[j], nodes[i]
-	}
-
-	var diffs []*core.Diff
-	for _, node := range nodes {
-		if target != "" && string(node.ID) != target && !strings.HasSuffix(string(node.ID), "::"+target) {
-			continue
-		}
-		diffs = append(diffs, &core.Diff{
-			ResourceID: node.ID,
-			Kind:       core.ChangeDelete,
-		})
-	}
-
-	plan := &core.PlanResult{
-		StackName: loaded.Stack.Name,
-		Workspace: workspace,
-		Diffs:     diffs,
-		Destroys:  len(diffs),
-		CreatedAt: time.Now(),
-	}
 	spin.Stop(true)
+	diffs := plan.Diffs
+
+	if len(plan.Kept) > 0 {
+		fmt.Println()
+		ui.Header("Kept")
+		for _, k := range plan.Kept {
+			ui.Indent(fmt.Sprintf("%s (%s)", resourceLabel(k.ID), k.Reason))
+		}
+		ui.Indent("Use --force to destroy protected resources too.")
+	}
 
 	if len(diffs) == 0 {
 		fmt.Println()
@@ -131,9 +123,6 @@ func runMolt(args []string, flags map[string]string) error {
 	}
 	fmt.Println()
 	ui.PlanSummary(0, 0, len(diffs))
-
-	fmt.Printf("  %s%sProtected resources will be skipped.%s Use --force to override.\n\n",
-		ui.GeckoMuted, ui.Italic, ui.Reset)
 
 	// 6. Confirm
 	if !autoApprove {
@@ -154,7 +143,6 @@ func runMolt(args []string, flags map[string]string) error {
 	fmt.Println()
 
 	// 7. Apply destroy plan
-	engine := core.NewEngine(loaded.Stack, stateBackend)
 	applyStart := time.Now()
 	applyResult, applyErr := engine.Apply(ctx, plan, func(id core.ResourceID, status core.ResourceStatus) {
 		rType, rName := splitResourceID(string(id))
@@ -177,27 +165,23 @@ func runMolt(args []string, flags map[string]string) error {
 	fmt.Println()
 
 	succeeded := len(applyResult.Succeeded)
-	failed := len(applyResult.Failed)
 
-	if failed == 0 {
+	if applyErr == nil {
 		fmt.Printf("  %s💀 Molted.%s Destroyed %s%d resource(s)%s in %s%.1fs%s\n\n",
 			ui.GeckoDanger+ui.Bold, ui.Reset,
 			ui.GeckoSuccess+ui.Bold, succeeded, ui.Reset,
 			ui.GeckoTeal+ui.Bold, elapsed.Seconds(), ui.Reset)
-	} else {
-		fmt.Printf("  %s⚠ Partial destroy%s — %s%d succeeded%s, %s%d failed%s in %s%.1fs%s\n\n",
-			ui.GeckoWarning+ui.Bold, ui.Reset,
-			ui.GeckoSuccess, succeeded, ui.Reset,
-			ui.GeckoDanger, failed, ui.Reset,
-			ui.GeckoTeal, elapsed.Seconds(), ui.Reset)
-		for _, id := range applyResult.Failed {
-			rType, rName := splitResourceID(string(id))
-			ui.Error(fmt.Sprintf("%s.%s failed to destroy", rType, rName))
-		}
-		fmt.Println()
+		return nil
 	}
 
-	return nil
+	fmt.Printf("  %s⚠ Destroy did not complete%s — %s%d destroyed%s, %s%d failed%s, %s%d skipped%s in %s%.1fs%s\n\n",
+		ui.GeckoWarning+ui.Bold, ui.Reset,
+		ui.GeckoSuccess, succeeded, ui.Reset,
+		ui.GeckoDanger, len(applyResult.Failures), ui.Reset,
+		ui.GeckoWarning, len(applyResult.Skipped), ui.Reset,
+		ui.GeckoTeal, elapsed.Seconds(), ui.Reset)
+	printApplyProblems(applyResult)
+	return applyErr
 }
 
 // ─── gecko tail ───────────────────────────────────────────────────────────────

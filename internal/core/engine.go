@@ -59,6 +59,9 @@ type ResourceState struct {
 	Outputs     Outputs        `json:"outputs"`
 	Tags        map[string]string `json:"tags,omitempty"`
 	Protected   bool           `json:"protected,omitempty"`
+	// DependsOn is recorded so resources can be destroyed in a safe order
+	// after their declaration has been removed.
+	DependsOn []ResourceID `json:"depends_on,omitempty"`
 	CreatedAt   time.Time      `json:"created_at"`
 	UpdatedAt   time.Time      `json:"updated_at"`
 	ProviderID  string         `json:"provider_id"`
@@ -120,10 +123,13 @@ type FieldChange struct {
 
 // Diff represents the full set of changes for a resource
 type Diff struct {
-	ResourceID ResourceID
-	Kind       ChangeKind // overall operation
-	Changes    []FieldChange
+	ResourceID      ResourceID
+	Kind            ChangeKind // overall operation
+	Changes         []FieldChange
 	RequiresReplace bool
+	// Protected is set when this change would delete or replace a protected
+	// resource. Apply refuses such a change unless forced.
+	Protected bool `json:",omitempty"`
 }
 
 // HasChanges returns true if there are meaningful changes
@@ -277,17 +283,47 @@ type PlanResult struct {
 	Updates   int
 	Destroys  int
 	NoOps     int
+	// Blocked counts changes that would delete or replace a protected
+	// resource and will therefore be refused.
+	Blocked int
+	// Kept lists resources a destroy plan leaves alone, with the reason.
+	Kept      []ResourceSkip `json:",omitempty"`
 	CreatedAt time.Time
 }
 
 // ApplyResult holds the result of an apply operation
 type ApplyResult struct {
-	StackName  string
-	Workspace  string
-	Succeeded  []ResourceID
-	Failed     []ResourceID
+	StackName string
+	Workspace string
+	// Succeeded lists resources that were created, updated, replaced or
+	// deleted. Resources that needed no change are in Unchanged.
+	Succeeded []ResourceID
+	Unchanged []ResourceID
+	// Failed lists the IDs in Failures, kept for callers that only need IDs.
+	Failed   []ResourceID
+	Failures []ResourceFailure
+	// Skipped lists resources that were not attempted, with the reason.
+	Skipped []ResourceSkip
+	// StateError is set when state could not be saved. Changes already made
+	// at the provider may then be missing from state.
+	StateError string
+	// Canceled is true when the run stopped because its context ended.
+	Canceled   bool
 	Duration   time.Duration
 	FinishedAt time.Time
+}
+
+// ResourceFailure records why one resource could not be changed.
+type ResourceFailure struct {
+	ID  ResourceID
+	Op  ChangeKind
+	Err string
+}
+
+// ResourceSkip records why one resource was left alone.
+type ResourceSkip struct {
+	ID     ResourceID
+	Reason string
 }
 
 // Engine orchestrates the plan and apply lifecycle
@@ -296,7 +332,11 @@ type Engine struct {
 	stateBackend StateBackend
 	secrets      SecretResolver
 	lockID       string // non-empty while this engine holds the state lock
+	force        bool   // allow deleting and replacing protected resources
 }
+
+// SetForce allows this engine to delete and replace protected resources.
+func (e *Engine) SetForce(force bool) { e.force = force }
 
 // SetSecretResolver tells the engine how to turn secret("key") placeholders
 // into values. Secrets are resolved only for the call into a provider; state
@@ -390,190 +430,6 @@ func CheckStateOwner(st *StackState, project string) error {
 			"  Two projects are pointing at the same state location. Give each its own store path.\n"+
 			"  If you renamed the project, change \"Project\" in the state file to %q",
 		st.Project, project, project)
-}
-
-// Plan computes the diff between desired and actual state
-func (e *Engine) Plan(ctx context.Context) (*PlanResult, error) {
-	result := &PlanResult{
-		StackName: e.stack.Name,
-		Workspace: e.stack.Workspace,
-		CreatedAt: time.Now(),
-	}
-
-	nodes, err := e.stack.Graph.TopologicalSort()
-	if err != nil {
-		return nil, fmt.Errorf("dependency resolution failed: %w", err)
-	}
-
-	currentState, err := e.loadState(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	refs := newRefSource(currentState)
-	for _, node := range nodes {
-		current := currentState.Resources[node.ID]
-		providerName := providerNameForType(node.Args.Type)
-		p, ok := e.stack.GetProvider(providerName)
-		if !ok {
-			return nil, fmt.Errorf("no provider registered for %s", node.Args.Type)
-		}
-
-		// Fill in references to other resources. Anything still pending is
-		// an output that only exists after apply.
-		args := node.Args
-		args.Inputs, _ = refs.resolveRefs(node.Args.Inputs)
-		refs.record(node.ID, args.Inputs)
-
-		diff, err := p.Diff(ctx, current, args)
-		if err != nil {
-			return nil, fmt.Errorf("diff failed for %s: %w", node.ID, err)
-		}
-
-		result.Diffs = append(result.Diffs, diff)
-		switch diff.Kind {
-		case ChangeAdd:
-			result.Adds++
-		case ChangeUpdate, ChangeReplace:
-			result.Updates++
-		case ChangeDelete:
-			result.Destroys++
-		case ChangeNoOp:
-			result.NoOps++
-		}
-	}
-
-	// Also find resources in state that are NOT in graph (orphans → destroy)
-	for id := range currentState.Resources {
-		if _, exists := e.stack.Graph.Nodes[id]; !exists {
-			result.Diffs = append(result.Diffs, &Diff{
-				ResourceID: id,
-				Kind:       ChangeDelete,
-			})
-			result.Destroys++
-		}
-	}
-
-	return result, nil
-}
-
-// Apply executes all changes in plan order
-func (e *Engine) Apply(ctx context.Context, plan *PlanResult, onProgress func(ResourceID, ResourceStatus)) (*ApplyResult, error) {
-	start := time.Now()
-	result := &ApplyResult{
-		StackName: e.stack.Name,
-		Workspace: e.stack.Workspace,
-	}
-
-	release, err := e.Lock(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	currentState, err := e.loadState(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	refs := newRefSource(currentState)
-	for _, diff := range plan.Diffs {
-		node, ok := e.stack.Graph.Nodes[diff.ResourceID]
-		if !ok {
-			continue
-		}
-
-		// Resolve references now, when the resources this one depends on
-		// have been applied and their outputs are in state.
-		args := node.Args
-		var pending []string
-		args.Inputs, pending = refs.resolveRefs(node.Args.Inputs)
-		refs.record(node.ID, args.Inputs)
-
-		providerName := providerNameForType(node.Args.Type)
-		p, ok := e.stack.GetProvider(providerName)
-		if !ok {
-			result.Failed = append(result.Failed, diff.ResourceID)
-			continue
-		}
-
-		if onProgress != nil {
-			onProgress(diff.ResourceID, StatusPending)
-		}
-
-		var newState *ResourceState
-		var applyErr error
-
-		switch diff.Kind {
-		case ChangeAdd:
-			if onProgress != nil {
-				onProgress(diff.ResourceID, StatusCreating)
-			}
-			var callArgs ResourceArgs
-			if callArgs, applyErr = e.providerArgs(args, pending); applyErr == nil {
-				newState, applyErr = p.Create(ctx, callArgs)
-			}
-
-		case ChangeUpdate:
-			current := currentState.Resources[diff.ResourceID]
-			if onProgress != nil {
-				onProgress(diff.ResourceID, StatusUpdating)
-			}
-			var callArgs ResourceArgs
-			if callArgs, applyErr = e.providerArgs(args, pending); applyErr == nil {
-				newState, applyErr = p.Update(ctx, current, callArgs)
-			}
-
-		case ChangeReplace:
-			current := currentState.Resources[diff.ResourceID]
-			var callArgs ResourceArgs
-			// Check that the replacement can be built before deleting anything.
-			if callArgs, applyErr = e.providerArgs(args, pending); applyErr == nil && current != nil {
-				applyErr = p.Delete(ctx, current)
-			}
-			if applyErr == nil {
-				newState, applyErr = p.Create(ctx, callArgs)
-			}
-
-		case ChangeDelete:
-			current := currentState.Resources[diff.ResourceID]
-			if current != nil {
-				applyErr = p.Delete(ctx, current)
-			}
-			delete(currentState.Resources, diff.ResourceID)
-		}
-
-		if applyErr != nil {
-			result.Failed = append(result.Failed, diff.ResourceID)
-			if node != nil {
-				// Save partial failure state
-				if currentState.Resources[diff.ResourceID] != nil {
-					currentState.Resources[diff.ResourceID].Status = StatusFailed
-					currentState.Resources[diff.ResourceID].Error = applyErr.Error()
-				}
-			}
-			continue
-		}
-
-		if newState != nil {
-			// Record what was declared: references filled in, secrets still
-			// as placeholders, so no secret value is written to state.
-			newState.Inputs = args.Inputs
-			newState.UpdatedAt = time.Now()
-			currentState.Resources[diff.ResourceID] = newState
-		}
-		result.Succeeded = append(result.Succeeded, diff.ResourceID)
-		if onProgress != nil {
-			onProgress(diff.ResourceID, StatusRunning)
-		}
-
-		// Save state after each resource for resilience
-		_ = e.saveState(ctx, currentState)
-	}
-
-	result.Duration = time.Since(start)
-	result.FinishedAt = time.Now()
-	return result, nil
 }
 
 // ─── Refresh / Drift Detection ────────────────────────────────────────────────

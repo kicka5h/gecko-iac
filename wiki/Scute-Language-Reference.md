@@ -145,17 +145,29 @@ spawn "proxmox:vm" as "web-server"
 end
 ```
 
-### spawn! — force replace
+### spawn! — protected resource
 
-Use `spawn!` to force destruction and recreation on any change (instead of in-place update):
+`spawn!` protects a resource from being destroyed:
 
 ```scute
-spawn! "fly:secret" as "app-config"
-  app:   "my-app"
-  key:   "DATABASE_URL"
-  value: secret("db.url")
+spawn! "proxmox:vm" as "db"
+  node:   "pve"
+  memory: 8192
 end
 ```
+
+A protected resource can still be updated in place. Gecko refuses to:
+
+- destroy it with `gecko molt` (it is listed as kept, along with everything it
+  depends on);
+- destroy it because its `spawn!` block was removed from the configuration;
+- replace it, when a change can only be made by destroying and recreating it.
+
+`gecko crawl` shows such changes as refused before anything runs.
+
+To lift protection, change `spawn!` to `spawn` and run `gecko grip`; the flag
+is updated even when nothing else changed. `gecko molt --force` destroys
+protected resources without that step.
 
 ### needs — dependency
 

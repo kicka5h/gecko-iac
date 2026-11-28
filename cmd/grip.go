@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,10 @@ unless --auto-approve is set.`,
 }
 
 func runGrip(args []string, flags map[string]string) error {
-	ctx := context.Background()
+	// Ctrl-C stops the run between resources; what was already applied is
+	// saved to state first.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopSignals()
 
 	ui.PrintBannerSmall("grip")
 
@@ -187,6 +191,7 @@ func runGrip(args []string, flags map[string]string) error {
 
 	fmt.Println()
 	ui.PlanSummary(plan.Adds, plan.Updates, plan.Destroys)
+	printBlocked(plan)
 
 	// 8. Confirmation prompt
 	if !autoApprove {
@@ -227,7 +232,7 @@ func runGrip(args []string, flags map[string]string) error {
 				s := ui.NewSpinner(fmt.Sprintf("  %supdating%s  %-50s", ui.GeckoMuted, ui.Reset, label))
 				s.Start()
 				spinners.Store(ev.id, s)
-			case core.StatusRunning:
+			case core.StatusRunning, core.StatusDestroyed:
 				if sv, ok := spinners.Load(ev.id); ok {
 					sv.(*ui.Spinner).Stop(true)
 					spinners.Delete(ev.id)
@@ -265,46 +270,40 @@ func runGrip(args []string, flags map[string]string) error {
 
 	// 10. Show results
 	succeeded := len(applyResult.Succeeded)
-	failed := len(applyResult.Failed)
+	failed := len(applyResult.Failures)
+	skipped := len(applyResult.Skipped)
 
-	if failed == 0 {
+	if applyErr == nil {
 		fmt.Printf("  %s🦎 Gripped!%s Applied %s%d change(s)%s in %s%.1fs%s\n\n",
 			ui.GeckoGreen+ui.Bold, ui.Reset,
 			ui.GeckoSuccess+ui.Bold, succeeded, ui.Reset,
 			ui.GeckoTeal+ui.Bold, elapsed.Seconds(), ui.Reset)
 	} else {
-		fmt.Printf("  %s⚠ Partial apply%s — %s%d succeeded%s, %s%d failed%s in %s%.1fs%s\n\n",
+		fmt.Printf("  %s⚠ Apply did not complete%s — %s%d succeeded%s, %s%d failed%s, %s%d skipped%s in %s%.1fs%s\n\n",
 			ui.GeckoWarning+ui.Bold, ui.Reset,
 			ui.GeckoSuccess, succeeded, ui.Reset,
 			ui.GeckoDanger, failed, ui.Reset,
+			ui.GeckoWarning, skipped, ui.Reset,
 			ui.GeckoTeal, elapsed.Seconds(), ui.Reset)
 	}
 
 	if succeeded > 0 {
 		ui.Header("Applied Resources")
-		ui.TableHeader("Resource", "Status", "Time")
 		for _, id := range applyResult.Succeeded {
-			rType, rName := splitResourceID(string(id))
-			ui.TableRow(fmt.Sprintf("%s.%s", rType, rName), ui.StatusTag("running"), "-")
+			ui.Success(resourceLabel(id))
 		}
 		fmt.Println()
 	}
 
-	if failed > 0 {
-		ui.Header("Failed Resources")
-		for _, id := range applyResult.Failed {
-			rType, rName := splitResourceID(string(id))
-			ui.Error(fmt.Sprintf("%s.%s failed to apply", rType, rName))
-		}
+	printApplyProblems(applyResult)
+
+	if applyErr != nil {
+		ui.Info("Fix the problems above and run 'gecko grip' again; resources already applied are left as they are.")
 		fmt.Println()
+		return applyErr
 	}
 
 	ui.Info("Run 'gecko bask' to view your infrastructure dashboard.")
-	ui.Info("Run 'gecko tail' to stream live logs.")
 	fmt.Println()
-
-	if applyErr != nil {
-		return applyErr
-	}
 	return nil
 }
