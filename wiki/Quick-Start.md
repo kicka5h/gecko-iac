@@ -19,7 +19,6 @@ This creates:
 
 ```
 my-homelab/
-├── gecko.json          # project config
 ├── stacks/
 │   └── dev/
 │       └── main.scute  # your stack declaration

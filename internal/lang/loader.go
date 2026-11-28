@@ -224,20 +224,27 @@ func FindProjectRootFrom(start string) (string, error) {
 // hasProjectMarker reports whether dir is explicitly marked as a project
 // root.
 func hasProjectMarker(dir string) bool {
-	if info, err := os.Stat(filepath.Join(dir, ".gecko")); err == nil && info.IsDir() {
+	// Older versions kept machine-wide files in ~/.gecko. That directory
+	// must not turn the home directory into a project that swallows every
+	// unmarked directory below it.
+	if info, err := os.Stat(filepath.Join(dir, ".gecko")); err == nil && info.IsDir() && !isHomeDir(dir) {
 		return true
 	}
 	_, err := os.Stat(filepath.Join(dir, "gecko.json"))
 	return err == nil
 }
 
-func isProjectRoot(dir string) bool {
-	// .gecko/ directory — created by gecko hatch, directory-name-agnostic anchor
-	if info, err := os.Stat(filepath.Join(dir, ".gecko")); err == nil && info.IsDir() {
-		return true
+func isHomeDir(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
 	}
-	// gecko.json — legacy support
-	if _, err := os.Stat(filepath.Join(dir, "gecko.json")); err == nil {
+	return filepath.Clean(home) == filepath.Clean(dir)
+}
+
+func isProjectRoot(dir string) bool {
+	// .gecko/ (created by gecko hatch) or a legacy gecko.json
+	if hasProjectMarker(dir) {
 		return true
 	}
 	// Any .scute file directly in this directory

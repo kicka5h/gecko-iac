@@ -23,8 +23,9 @@ exports named templates of spawn blocks that any .scute file can consume:
     replicas:  3
   end
 
-Sources can be local paths, HTTPS URLs, Gitea repos, GitHub repos, or the
-Gecko snack registry (snack:org/name@version).
+Sources can be local paths, HTTPS URLs, a file in any git repository
+(git+https://host/repo.git//path.snack@ref), or a registry you configure with
+GECKO_SNACK_REGISTRY (snack:org/name@version).
 
 Subcommands:
   gecko snack add <source>    — fetch a remote snack and pin it in gecko.lock
@@ -92,9 +93,9 @@ until you run 'gecko snack update'. Commit gecko.lock.
 Sources:
   ./path/to/module.snack             local file (never pinned; it is your code)
   https://example.com/module.snack   direct HTTPS URL
-  gitea://host/owner/repo/file@ref   Gitea raw file
-  github://owner/repo/path@ref       GitHub raw file
-  snack:org/name@v1.0.0              Gecko snack registry`,
+  git+https://host/repo.git//path/module.snack@v1.0.0
+                                     a file in any git repository (https, ssh or file)
+  snack:org/name@v1.0.0              the registry named by GECKO_SNACK_REGISTRY`,
 	Flags: []Flag{},
 	Run:   runSnackAdd,
 }

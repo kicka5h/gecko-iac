@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -407,5 +408,148 @@ func TestLockFileIsSharedByTheWholeProject(t *testing.T) {
 	}
 	if got, want := LockPathFor(sub), filepath.Join(root, LockFileName); got != want {
 		t.Errorf("LockPathFor = %s, want %s", got, want)
+	}
+}
+
+func TestGitSnackSourceIsFetchedSandboxedAndPinned(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	t.Setenv(EnvSnackCache, t.TempDir())
+	t.Setenv(EnvFrozenLock, "")
+
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
+			"GIT_CONFIG_GLOBAL="+filepath.Join(repo, "no-such-config"), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, "modules", "r.snack"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "--quiet", "--initial-branch=trunk")
+	write(snackV1)
+	git("add", "-A")
+	git("commit", "--quiet", "-m", "v1")
+	git("tag", "v1")
+	write("export \"r\"\n  spawn \"proxmox:vm\" as \"x\"\n    a: env(\"HOME\")\n  end\nend\n")
+	git("commit", "--quiet", "-am", "v2")
+
+	repoURL := filepath.ToSlash(repo)
+	if !strings.HasPrefix(repoURL, "/") {
+		repoURL = "/" + repoURL // Windows drive paths need file:///C:/...
+	}
+	source := "git+file://" + repoURL + "//modules/r.snack"
+	dir := t.TempDir()
+
+	// The tag selects the tagged content, and the fetch is pinned.
+	res, errs := evalProjectIn(t, dir, map[string]string{
+		"main.scute": fmt.Sprintf("snack \"r\" from %q\nend\n", source+"@v1"),
+	})
+	mustNoErrors(t, errs)
+	if got := resource(t, res, "r-x").Args.Inputs["a"]; fmt.Sprint(got) != "1" {
+		t.Errorf("a = %v, want the tagged version", got)
+	}
+	lock, err := ReadLockFile(filepath.Join(dir, LockFileName))
+	if err != nil || lock.Snacks[source+"@v1"].SHA256 != hashBytes([]byte(snackV1)) {
+		t.Errorf("git source was not pinned: %+v, %v", lock, err)
+	}
+
+	// A snack from git is remote code and gets the remote sandbox.
+	_, errs = evalProjectIn(t, t.TempDir(), map[string]string{
+		"main.scute": fmt.Sprintf("snack \"r\" from %q\nend\n", source),
+	})
+	wantError(t, errs, "env() is not available inside the remote snack")
+}
+
+func TestGitSnackSourceIsValidated(t *testing.T) {
+	for source, want := range map[string]string{
+		"git+https://h.example/r.git":                        "expected git+<clone-url>//",
+		"git+http://h.example/r.git//a.snack":                "unencrypted",
+		"git+ext::sh -c id//a.snack":                         "expected git+<clone-url>//",
+		"git+ftp://h.example/r.git//a.snack":                 "unsupported transport",
+		"git+https://h.example/r.git//../../etc/passwd":      "must stay inside the repository",
+		"git+https://h.example/r.git//a.snack@--upload-pack": "invalid ref",
+	} {
+		if _, err := parseGitSource(source); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want error containing %q, got %v", source, want, err)
+		}
+	}
+	spec, err := parseGitSource("git+ssh://git@h.example/infra/snacks.git//mods/web@v1.2.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Repo != "ssh://git@h.example/infra/snacks.git" || spec.Path != "mods/web.snack" || spec.Ref != "v1.2.0" {
+		t.Errorf("parsed %+v", spec)
+	}
+}
+
+func TestRegistryMustBeConfiguredAndCanBeADirectory(t *testing.T) {
+	t.Setenv(EnvSnackCache, t.TempDir())
+	t.Setenv(EnvFrozenLock, "")
+	files := map[string]string{"main.scute": "snack \"r\" from \"snack:acme/r@v1\"\nend\n"}
+
+	t.Setenv(EnvSnackRegistry, "")
+	_, errs := evalProject(t, files)
+	wantError(t, errs, "none is configured")
+
+	registry := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(registry, "acme", "r"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(registry, "acme", "r", "v1.snack"), []byte(snackV1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvSnackRegistry, registry)
+	res, errs := evalProject(t, files)
+	mustNoErrors(t, errs)
+	if got := resource(t, res, "r-x").Args.Inputs["a"]; fmt.Sprint(got) != "1" {
+		t.Errorf("snack from a directory registry: a = %v", got)
+	}
+
+	_, errs = evalProject(t, map[string]string{"main.scute": "snack \"r\" from \"snack:acme/../../r@v1\"\nend\n"})
+	wantError(t, errs, "not of the form")
+}
+
+func TestHostShortcutsExplainTheReplacement(t *testing.T) {
+	_, errs := evalProject(t, map[string]string{
+		"main.scute": "snack \"r\" from \"gitea://git.example.internal/infra/snacks/web.snack@v1\"\nend\n",
+	})
+	wantError(t, errs, "git+https://git.example.internal/infra/snacks.git//web.snack@v1")
+}
+
+func TestHomeDirectoryIsNotAProject(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.MkdirAll(filepath.Join(home, ".gecko", "state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(home, "work", "site")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "main.scute"), []byte("territory \"site\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := FindProjectRootFrom(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root != work {
+		t.Errorf("project root = %s, want %s: a leftover ~/.gecko must not make the home directory a project", root, work)
 	}
 }

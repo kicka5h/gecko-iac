@@ -1,6 +1,7 @@
 package lang
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -43,7 +45,7 @@ var snackHTTPClient = &http.Client{
 
 // SnackSource describes a resolved snack location
 type SnackSource struct {
-	Kind      string // "local", "https", "gitea", "github", "registry"
+	Kind      string // "local", "https", "git", "registry"
 	RawURL    string // normalized URL or path
 	CachePath string
 	SHA256    string // content hash, remote snacks only
@@ -159,12 +161,11 @@ func LockPathFor(dir string) string {
 	if err != nil {
 		abs = dir
 	}
-	home, _ := os.UserHomeDir()
 	for d := abs; ; {
 		if _, err := os.Stat(filepath.Join(d, LockFileName)); err == nil {
 			return filepath.Join(d, LockFileName)
 		}
-		if d != home && hasProjectMarker(d) {
+		if hasProjectMarker(d) {
 			return filepath.Join(d, LockFileName)
 		}
 		parent := filepath.Dir(d)
@@ -181,9 +182,10 @@ func FetchSnack(source, callerDir, cacheDir string) ([]byte, *SnackSource, error
 	return (&SnackFetcher{CacheDir: cacheDir}).Fetch(source, callerDir)
 }
 
-// IsRemoteSnackSource reports whether a source is fetched over the network.
+// IsRemoteSnackSource reports whether a source is fetched from outside the
+// project.
 func IsRemoteSnackSource(source string) bool {
-	for _, p := range []string{"https://", "http://", "gitea://", "github://", "snack:"} {
+	for _, p := range []string{"https://", "http://", "git+", "snack:", "github://", "gitea://"} {
 		if strings.HasPrefix(source, p) {
 			return true
 		}
@@ -191,15 +193,21 @@ func IsRemoteSnackSource(source string) bool {
 	return false
 }
 
+// EnvSnackRegistry names where `snack:org/name@version` sources resolve: an
+// HTTPS base URL or a local directory. There is no default; Gecko contacts
+// no registry the user has not configured.
+const EnvSnackRegistry = "GECKO_SNACK_REGISTRY"
+
 // Fetch resolves a snack source string to raw .snack file content.
 // Sources can be:
 //
-//	./path/to/module.snack         — local file (relative to caller)
-//	/abs/path/to/module.snack      — local file (absolute)
-//	https://host/path/file.snack   — direct HTTPS URL
-//	gitea://host/owner/repo/file.snack@ref — Gitea raw file
-//	github://owner/repo/file.snack@ref     — GitHub raw file
-//	snack:org/name@version         — gecko snack registry (future)
+//	./path/to/module.snack              local file (relative to caller)
+//	/abs/path/to/module.snack           local file (absolute)
+//	https://host/path/file.snack        any HTTPS URL
+//	git+https://host/repo.git//path/file.snack@ref
+//	git+ssh://git@host/repo.git//path/file.snack@ref
+//	                                    a file in any git repository
+//	snack:org/name@version              the registry named by GECKO_SNACK_REGISTRY
 func (f *SnackFetcher) Fetch(source, callerDir string) ([]byte, *SnackSource, error) {
 	src := &SnackSource{RawURL: source}
 
@@ -211,33 +219,63 @@ func (f *SnackFetcher) Fetch(source, callerDir string) ([]byte, *SnackSource, er
 
 	case strings.HasPrefix(source, "https://"):
 		src.Kind = "https"
+		data, err := f.fetchRemote(source, src, func() ([]byte, error) { return httpGetSnack(source) })
+		return data, src, err
 
-	case strings.HasPrefix(source, "gitea://"):
-		src.Kind = "gitea"
-		u, err := giteaURL(source)
+	case strings.HasPrefix(source, "git+"):
+		src.Kind = "git"
+		spec, err := parseGitSource(source)
 		if err != nil {
 			return nil, src, err
 		}
-		src.RawURL = u
-
-	case strings.HasPrefix(source, "github://"):
-		src.Kind = "github"
-		u, err := githubURL(source)
-		if err != nil {
-			return nil, src, err
-		}
-		src.RawURL = u
+		data, err := f.fetchRemote(source, src, func() ([]byte, error) { return gitFetchFile(spec) })
+		return data, src, err
 
 	case strings.HasPrefix(source, "snack:"):
 		src.Kind = "registry"
-		src.RawURL = registryURL(source)
+		get, location, err := registryGetter(source)
+		if err != nil {
+			return nil, src, err
+		}
+		src.RawURL = location
+		data, err := f.fetchRemote(source, src, get)
+		return data, src, err
+
+	case strings.HasPrefix(source, "github://"), strings.HasPrefix(source, "gitea://"):
+		src.Kind = "https"
+		return nil, src, hostShortcutError(source)
 
 	default:
 		src.Kind = "local"
 		return fetchLocal(source, callerDir, src)
 	}
-	data, err := f.fetchRemote(source, src)
-	return data, src, err
+}
+
+// hostShortcutError explains how to rewrite the removed github:// and
+// gitea:// shortcuts. Gecko no longer knows the URL layout of any hosting
+// service; every host is reached the same way, by URL.
+func hostShortcutError(source string) error {
+	scheme, rest, _ := strings.Cut(source, "://")
+	ref := "<ref>"
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		ref, rest = rest[at+1:], rest[:at]
+	}
+	parts := strings.Split(rest, "/")
+	hint := ""
+	switch {
+	case scheme == "gitea" && len(parts) >= 4:
+		host, owner, repo, path := parts[0], parts[1], parts[2], strings.Join(parts[3:], "/")
+		hint = fmt.Sprintf("git+https://%s/%s/%s.git//%s@%s", host, owner, repo, path, ref)
+	case scheme == "github" && len(parts) >= 3:
+		owner, repo, path := parts[0], parts[1], strings.Join(parts[2:], "/")
+		hint = fmt.Sprintf("git+https://<your-git-host>/%s/%s.git//%s@%s", owner, repo, path, ref)
+	}
+	msg := fmt.Sprintf("snack source %q uses the %s:// shortcut, which was removed: Gecko does not assume any hosting service.\n"+
+		"  Use the file's HTTPS URL, or a git source", source, scheme)
+	if hint != "" {
+		msg += ":\n    " + hint
+	}
+	return errors.New(msg)
 }
 
 // ─── Local ────────────────────────────────────────────────────────────────────
@@ -266,7 +304,7 @@ func fetchLocal(source, callerDir string, src *SnackSource) ([]byte, *SnackSourc
 
 // ─── Remote ───────────────────────────────────────────────────────────────────
 
-func (f *SnackFetcher) fetchRemote(source string, src *SnackSource) ([]byte, error) {
+func (f *SnackFetcher) fetchRemote(source string, src *SnackSource, get func() ([]byte, error)) ([]byte, error) {
 	var lock *LockFile
 	if f.LockPath != "" {
 		var err error
@@ -299,9 +337,12 @@ func (f *SnackFetcher) fetchRemote(source string, src *SnackSource) ([]byte, err
 			source, f.LockPath, EnvFrozenLock, source, LockFileName)
 	}
 
-	data, err := httpGetSnack(src.RawURL)
+	data, err := get()
 	if err != nil {
 		return nil, fmt.Errorf("snack fetch %q failed: %w", source, err)
+	}
+	if len(data) > maxSnackBytes {
+		return nil, fmt.Errorf("snack %q is larger than the %d KiB limit for a snack", source, maxSnackBytes/1024)
 	}
 	sum := hashBytes(data)
 
@@ -358,62 +399,133 @@ func hashBytes(data []byte) string {
 
 // ─── Source forms ─────────────────────────────────────────────────────────────
 
-// giteaURL turns gitea://host/owner/repo/path/file.snack@ref into the raw
-// file URL https://host/owner/repo/raw/branch/<ref>/path/file.snack.
-func giteaURL(source string) (string, error) {
-	rest := strings.TrimPrefix(source, "gitea://")
-
-	ref := "main"
-	if at := strings.LastIndex(rest, "@"); at >= 0 {
-		ref = rest[at+1:]
-		rest = rest[:at]
-	}
-
-	// rest = host/owner/repo/path/to/file.snack
-	parts := strings.SplitN(rest, "/", 4)
-	if len(parts) < 4 {
-		return "", fmt.Errorf("invalid gitea:// source %q — expected gitea://host/owner/repo/path[@ref]", source)
-	}
-	host, owner, repo, filePath := parts[0], parts[1], parts[2], parts[3]
-	rawURL := fmt.Sprintf("https://%s/%s/%s/raw/branch/%s/%s", host, owner, repo, ref, filePath)
-	if !strings.HasSuffix(filePath, ".snack") {
-		rawURL += ".snack"
-	}
-	return rawURL, nil
+// gitSource is a file in a git repository.
+type gitSource struct {
+	Repo string // clone URL
+	Path string // file inside the repository
+	Ref  string // branch or tag; empty means the default branch
 }
 
-// githubURL turns github://owner/repo/path/file.snack@ref into a raw URL.
-func githubURL(source string) (string, error) {
-	rest := strings.TrimPrefix(source, "github://")
+// parseGitSource parses git+<clone-url>//<path>[@ref].
+func parseGitSource(source string) (gitSource, error) {
+	usage := fmt.Errorf("invalid git snack source %q — expected git+<clone-url>//<path/in/repo.snack>[@ref], "+
+		"for example git+https://git.example.internal/infra/snacks.git//web.snack@v1.2.0", source)
 
-	ref := "main"
-	if at := strings.LastIndex(rest, "@"); at >= 0 {
-		ref = rest[at+1:]
-		rest = rest[:at]
+	rest := strings.TrimPrefix(source, "git+")
+	scheme, _, ok := strings.Cut(rest, "://")
+	if !ok {
+		return gitSource{}, usage
+	}
+	switch scheme {
+	case "https", "ssh", "file":
+	case "http", "git":
+		return gitSource{}, fmt.Errorf("git snack source %q uses %s://, which is unencrypted. Use https or ssh", source, scheme)
+	default:
+		return gitSource{}, fmt.Errorf("git snack source %q: unsupported transport %q (use https, ssh or file)", source, scheme)
 	}
 
-	parts := strings.SplitN(rest, "/", 3)
-	if len(parts) < 3 {
-		return "", fmt.Errorf("invalid github:// source %q — expected github://owner/repo/path[@ref]", source)
+	// The repository URL ends at the "//" that follows the scheme's own.
+	after := rest[len(scheme)+3:]
+	sep := strings.Index(after, "//")
+	if sep < 0 {
+		return gitSource{}, usage
 	}
-	owner, repo, filePath := parts[0], parts[1], parts[2]
-	rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s", owner, repo, ref, filePath)
-	if !strings.HasSuffix(filePath, ".snack") {
-		rawURL += ".snack"
+	spec := gitSource{Repo: scheme + "://" + after[:sep], Path: after[sep+2:]}
+	if at := strings.LastIndex(spec.Path, "@"); at >= 0 {
+		spec.Ref, spec.Path = spec.Path[at+1:], spec.Path[:at]
 	}
-	return rawURL, nil
+	if spec.Path == "" || after[:sep] == "" {
+		return gitSource{}, usage
+	}
+	if strings.HasPrefix(spec.Ref, "-") {
+		return gitSource{}, fmt.Errorf("git snack source %q: invalid ref %q", source, spec.Ref)
+	}
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(spec.Path)))
+	if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return gitSource{}, fmt.Errorf("git snack source %q: path must stay inside the repository", source)
+	}
+	spec.Path = clean
+	if filepath.Ext(spec.Path) == "" {
+		spec.Path += ".snack"
+	}
+	return spec, nil
 }
 
-// registryURL resolves snack:org/name@version against the Gecko snack
-// registry.
-func registryURL(source string) string {
+// gitFetchFile reads one file from a git repository using the git program,
+// so any host and any authentication git supports works without Gecko
+// knowing about it.
+func gitFetchFile(spec gitSource) ([]byte, error) {
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		return nil, errors.New("git sources need the git program, which was not found on PATH")
+	}
+	tmp, err := os.MkdirTemp("", "gecko-snack-git-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+
+	args := []string{"clone", "--quiet", "--depth", "1", "--no-tags", "--single-branch"}
+	if spec.Ref != "" {
+		args = append(args, "--branch", spec.Ref)
+	}
+	args = append(args, "--", spec.Repo, tmp)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, gitPath, args...)
+	// Never stop to ask for credentials: an unattended run must fail instead.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("git clone of %s failed: %s", spec.Repo, strings.TrimSpace(string(out)))
+	}
+
+	file := filepath.Join(tmp, filepath.FromSlash(spec.Path))
+	info, err := os.Lstat(file)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not in %s", spec.Path, spec.Repo)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s in %s is not a regular file", spec.Path, spec.Repo)
+	}
+	if info.Size() > maxSnackBytes {
+		return nil, fmt.Errorf("%s in %s is larger than the %d KiB limit for a snack", spec.Path, spec.Repo, maxSnackBytes/1024)
+	}
+	return os.ReadFile(file)
+}
+
+// registryGetter resolves snack:org/name@version against the registry named
+// by GECKO_SNACK_REGISTRY, which is either an HTTPS base URL or a directory
+// laid out as <org>/<name>/<version>.snack.
+func registryGetter(source string) (get func() ([]byte, error), location string, err error) {
+	base := strings.TrimSpace(os.Getenv(EnvSnackRegistry))
+	if base == "" {
+		return nil, "", fmt.Errorf("snack source %q needs a registry, and none is configured.\n"+
+			"  Set %s to an HTTPS URL or a directory, or use an https:// or git+ source instead", source, EnvSnackRegistry)
+	}
 	ref := strings.TrimPrefix(source, "snack:")
-	version := "latest"
+	version := ""
 	if at := strings.LastIndex(ref, "@"); at >= 0 {
-		version = ref[at+1:]
-		ref = ref[:at]
+		version, ref = ref[at+1:], ref[:at]
 	}
-	return fmt.Sprintf("https://snacks.gecko-iac.dev/v1/%s/%s.snack", ref, version)
+	if version == "" {
+		return nil, "", fmt.Errorf("snack source %q needs a version, for example %s@v1.0.0", source, source)
+	}
+	for _, part := range append(strings.Split(ref, "/"), version) {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, `\:`) {
+			return nil, "", fmt.Errorf("snack source %q is not of the form snack:org/name@version", source)
+		}
+	}
+
+	if strings.HasPrefix(base, "http://") {
+		return nil, "", fmt.Errorf("%s=%s uses plain HTTP; use https:// or a directory", EnvSnackRegistry, base)
+	}
+	if strings.HasPrefix(base, "https://") {
+		u := strings.TrimRight(base, "/") + "/" + ref + "/" + version + ".snack"
+		return func() ([]byte, error) { return httpGetSnack(u) }, u, nil
+	}
+	file := filepath.Join(base, filepath.FromSlash(ref), version+".snack")
+	return func() ([]byte, error) { return os.ReadFile(file) }, file, nil
 }
 
 // ─── HTTP and cache helpers ───────────────────────────────────────────────────

@@ -134,13 +134,26 @@ func openClutchTarget(flags map[string]string, workspace string) (*clutchTarget,
 		return nil, err
 	}
 
-	backendType, backendConfig := "", map[string]interface{}(nil)
-	if loaded, loadErr := lang.LoadProject(lang.LoadOptions{ProjectDir: root, Stack: stack, Workspace: workspace}); loadErr == nil {
-		backendType, backendConfig = loaded.BackendType, loaded.BackendConfig
+	// Where state lives is declared in the project's store block, so the
+	// project has to load. Falling back to local state when it does not
+	// would silently operate on the wrong state for a project that keeps
+	// its state elsewhere.
+	var (
+		backend core.StateBackend
+		desc    string
+	)
+	loaded, loadErr := lang.LoadProject(lang.LoadOptions{ProjectDir: root, Stack: stack, Workspace: workspace})
+	switch {
+	case loadErr == nil:
+		backend, desc, err = loadBackend(loaded)
+	case os.Getenv(state.EnvStoreType) != "" || !declaresStore(stackDir):
+		// The store is named by the environment, or no file declares one,
+		// so it is the default local store.
+		backend, desc, err = state.Open(state.Options{ProjectDir: root})
+	default:
+		return nil, fmt.Errorf("cannot tell where this project keeps its state because the project does not load:\n  %w\n"+
+			"  Fix the error, or name the store with %s", loadErr, state.EnvStoreType)
 	}
-	backend, desc, err := state.Open(state.Options{
-		Type: backendType, Config: backendConfig, ProjectDir: root,
-	})
 	if err != nil {
 		return nil, err
 	}
@@ -550,8 +563,11 @@ func clutchUnlock(flags map[string]string) error {
 	}
 
 	holder, err := unlocker.LockHolder(t.stack, t.workspace)
-	if err != nil {
-		ui.Warn(fmt.Sprintf("The lock file could not be read: %s", err))
+	if errors.Is(err, state.ErrHolderUnknown) {
+		ui.Info(fmt.Sprintf("State store: %s. It does not report who holds the lock.", t.desc))
+		fmt.Println()
+	} else if err != nil {
+		ui.Warn(fmt.Sprintf("The lock could not be read: %s", err))
 	} else if holder == nil {
 		ui.Info(fmt.Sprintf("%s/%s is not locked.", t.stack, t.workspace))
 		fmt.Println()
@@ -577,4 +593,24 @@ func clutchUnlock(flags map[string]string) error {
 	ui.Success(fmt.Sprintf("Lock removed for %s/%s.", t.stack, t.workspace))
 	fmt.Println()
 	return nil
+}
+
+// declaresStore reports whether a Scute file in dir, or in a directory
+// directly below it, contains a store block.
+func declaresStore(dir string) bool {
+	for _, pattern := range []string{"*.scute", filepath.Join("*", "*.scute")} {
+		matches, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, file := range matches {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), "store ") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

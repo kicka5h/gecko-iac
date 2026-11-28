@@ -2,6 +2,19 @@
 
 Gecko stores state per project, stack and workspace so it can detect drift and plan incremental changes. Configure the backend with a `store` block in your `.scute` files.
 
+The state file is the only thing Gecko needs besides your `.scute` files, and
+where it lives is your choice:
+
+| Store | Use it when |
+|---|---|
+| [`local`](#local-default) | State lives on a disk or a mounted share, inside or outside the repository |
+| [`http`](#http) | A service you run can hold the state behind a URL |
+| [`command`](#command) | Anything else: Gecko calls a program you supply to read, write and lock state |
+
+Gecko does not depend on any hosting platform, account or online service. It
+contacts only the provider endpoints in your `habitat` blocks, the state store
+you configure, and the snack sources you name.
+
 ## local (default)
 
 State stored as JSON files on disk. Each project keeps its own state, so any
@@ -115,8 +128,115 @@ project has no state of its own, it stops and prints the command to adopt the
 file. Copy it into the project if it belongs there, or set
 `GECKO_IGNORE_LEGACY_STATE=1` to start the project with empty state.
 
-> **Status:** `local` is the only backend implemented today. The backends
-> below are planned; selecting one is an error until it ships.
+## command
+
+Gecko runs a program you supply for every state operation, so state can live
+anywhere a script can reach: a vault, a database, an object store behind a CLI,
+a customer's own tooling.
+
+```
+store "command"
+  program: "./scripts/gecko-state"     # relative to the project root; a bare name is found on PATH
+  args:    ["--bucket", "infra-state"] # optional, passed before the operation
+  timeout_seconds: 60                  # optional
+end
+```
+
+The program is called once per operation:
+
+| Call | Contract |
+|---|---|
+| `<program> [args] load <stack> <workspace>` | Print the state JSON to stdout. Print nothing when there is no state yet |
+| `<program> [args] save <stack> <workspace>` | Read the state JSON from stdin and store it |
+| `<program> [args] delete <stack> <workspace>` | Remove the state |
+| `<program> [args] list` | Print one `<stack>.<workspace>` per line |
+| `<program> [args] lock <stack> <workspace>` | Take the lock. Lock info JSON (id, pid, host, command, acquired) arrives on stdin. **Exit 3** when someone else holds it; the holder's lock info may be printed to stdout |
+| `<program> [args] unlock <stack> <workspace> <lock-id>` | Release the lock taken with that id |
+| `<program> [args] force-unlock <stack> <workspace>` | Release the lock whoever holds it (`gecko clutch unlock`) |
+
+Exit status 0 means success. Any other status fails the operation and Gecko
+shows what the program wrote to stderr; a failed `load` is never treated as
+empty state. The same values are available as `GECKO_STATE_OP`, `GECKO_STACK`,
+`GECKO_WORKSPACE`, `GECKO_LOCK_ID` and `GECKO_PROJECT_DIR`. The program runs
+in the project root.
+
+`lock` must be atomic: when two runs ask at once, exactly one may succeed.
+
+A complete store on a shared directory, as a starting point:
+
+```sh
+#!/bin/sh
+set -eu
+dir=/srv/gecko-state
+op=$1; f="$dir/${2:-}.${3:-}"
+case "$op" in
+  load)   [ -f "$f.json" ] && cat "$f.json" || true ;;
+  save)   cat > "$f.json.tmp" && mv "$f.json.tmp" "$f.json" ;;
+  delete) rm -f "$f.json" ;;
+  list)   for s in "$dir"/*.json; do [ -e "$s" ] && basename "$s" .json; done ;;
+  lock)   if ( set -C; cat > "$f.lock" ) 2>/dev/null; then exit 0; fi
+          cat "$f.lock"; exit 3 ;;
+  unlock|force-unlock) rm -f "$f.lock" ;;
+esac
+```
+
+On Windows, point `program` at `powershell` (or `pwsh`) and pass the script in
+`args`: `args: ["-NoProfile", "-File", "scripts/gecko-state.ps1"]`.
+
+## http
+
+State behind any HTTP service.
+
+```
+store "http"
+  address:      "https://state.example.internal/gecko/{project}/{stack}/{workspace}"
+  lock_address: "https://state.example.internal/gecko/{project}/{stack}/{workspace}/lock"
+  headers:
+    Authorization: secret("state.token")
+  end
+end
+```
+
+| Request | Meaning |
+|---|---|
+| `GET <address>` | 200 with the state; 404 or 204 when there is none yet |
+| `PUT <address>` | Store the state sent in the body |
+| `DELETE <address>` | Remove the state |
+| `LOCK <lock_address>` | Take the lock; body is lock info JSON. Answer 409 or 423 when it is held, optionally with the holder's lock info |
+| `UNLOCK <unlock_address>` | Release the lock; body is `{"id": "<lock-id>"}`. `gecko clutch unlock` sends `X-Gecko-Force: true` |
+
+| Field | Default | |
+|---|---|---|
+| `address` | required | Must contain `{stack}` and `{workspace}`; `{project}` is also available |
+| `lock_address` | required unless `locking: false` | |
+| `unlock_address` | `lock_address` | |
+| `list_address` | none | Returns a JSON array of `"<stack>.<workspace>"`; needed only for `gecko clutch list` |
+| `update_method`, `lock_method`, `unlock_method` | `PUT`, `LOCK`, `UNLOCK` | For services that use other verbs, for example `POST` and `DELETE` |
+| `username`, `password` | none | HTTP basic authentication |
+| `headers` | none | Extra request headers |
+| `locking` | `true` | Set `false` only if the service cannot lock and you accept that two runs can overwrite each other |
+| `allow_insecure_http` | `false` | Plain `http://` is refused unless this is set |
+| `timeout_seconds` | `60` | |
+
+Any response outside the 2xx range (other than "no state yet") is an error;
+Gecko never mistakes a refused or failed request for empty state.
+
+## Choosing the store without editing the project
+
+Environment variables override the `store` block, which lets the same project
+run against a different store in CI or on a customer's network:
+
+| Variable | Effect |
+|---|---|
+| `GECKO_STORE_TYPE` | Store type: `local`, `http` or `command` |
+| `GECKO_STORE_<FIELD>` | Sets one field, for example `GECKO_STORE_PATH`, `GECKO_STORE_ADDRESS`, `GECKO_STORE_LOCK_ADDRESS`, `GECKO_STORE_PROGRAM`, `GECKO_STORE_ARGS` (space-separated) |
+
+When `GECKO_STORE_TYPE` names a different type than the block, the block's
+fields are ignored.
+
+> **Status:** `local`, `http` and `command` are implemented. The backends
+> below are planned; selecting one is an error until it ships. Until then,
+> `command` reaches any of them through a small script.
 
 ## s3 (+ MinIO)
 

@@ -53,35 +53,42 @@ The `workspace` value is also available as the built-in variable `workspace` thr
 
 ## store — state backend
 
-Declares where Gecko stores state. Replaces the `backend` key in `gecko.json`.
+Declares where Gecko stores state. See [State Backends](State-Backends) for
+every field.
 
 ```scute
-# Local disk (default)
+# Local disk (default): <project>/.gecko/state/
 store "local"
 end
 
-# S3-compatible (MinIO, AWS S3, Cloudflare R2)
-store "s3"
-  endpoint:   "https://minio.local:9000"
-  bucket:     "gecko-state"
-  prefix:     "my-homelab/"
-  access_key: env("MINIO_ACCESS_KEY")
-  secret_key: env("MINIO_SECRET_KEY")
+# Local disk, somewhere else
+store "local"
+  path: "/srv/gecko-state/customer-a"
 end
 
-# PostgreSQL
-store "postgres"
-  connection_string: env("GECKO_STATE_DSN")
-  table:             "gecko_state"
+# Any HTTP service
+store "http"
+  address:      "https://state.example.internal/{project}/{stack}/{workspace}"
+  lock_address: "https://state.example.internal/{project}/{stack}/{workspace}/lock"
+  headers:
+    Authorization: secret("state.token")
+  end
+end
+
+# A program you supply
+store "command"
+  program: "./scripts/gecko-state"
 end
 ```
 
 | Type | Description |
 |---|---|
-| `local` | Files at `~/.gecko/state/` |
-| `s3` | S3-compatible object storage |
-| `etcd` | etcd key-value store |
-| `postgres` | PostgreSQL table |
+| `local` | JSON files in the project, or at `path` |
+| `http` | Any HTTP service that can GET, PUT and lock a document |
+| `command` | A program you supply; reaches any storage |
+
+Naming a store type that is not implemented is an error. `GECKO_STORE_TYPE`
+and `GECKO_STORE_<FIELD>` override the block from the environment.
 
 ---
 
@@ -389,6 +396,29 @@ end
 `grant: ["file"]`, a remote snack may read files inside the importing file's
 directory.
 
+### Where snacks come from
+
+Gecko does not assume any hosting service. A snack source is one of:
+
+| Source | Example |
+|---|---|
+| A local file | `./modules/web.snack` |
+| Any HTTPS URL | `https://git.example.internal/infra/snacks/raw/v1.2.0/web.snack` |
+| A file in any git repository | `git+https://git.example.internal/infra/snacks.git//web.snack@v1.2.0` |
+| | `git+ssh://git@git.example.internal/infra/snacks.git//web.snack@v1.2.0` |
+| A registry you configure | `snack:acme/web@v1.2.0` |
+
+- Git sources use the `git` program on your machine, so whatever
+  authentication git is set up with (SSH keys, credential helpers) works. The
+  part after `//` is the file inside the repository and `@ref` is a branch or
+  tag; without it the default branch is used.
+- `snack:org/name@version` resolves against `GECKO_SNACK_REGISTRY`, which is
+  an HTTPS base URL or a directory laid out as `<org>/<name>/<version>.snack`.
+  There is no built-in registry, and without the variable `snack:` sources are
+  an error.
+- The `github://` and `gitea://` shortcuts were removed. The error message
+  shows the equivalent `git+https://` source.
+
 ### Remote snacks are pinned
 
 A remote snack is code that runs with your credentials, so Gecko pins it. The
@@ -416,8 +446,7 @@ accepted for the source:
   way to accept the new content.
 - Set `GECKO_FROZEN_LOCK=1` in CI. A remote snack that is not already in the
   lock file is then an error instead of being trusted on first sight.
-- Only `https://` is accepted (`gitea://`, `github://` and `snack:` resolve to
-  HTTPS). A download larger than 1 MiB is rejected.
+- Plain `http://` is refused. A snack larger than 1 MiB is rejected.
 - Downloads are cached by content hash in the user cache directory
   (`~/.cache/gecko/snacks` on Linux, `%LocalAppData%\gecko\snacks` on
   Windows, or `$GECKO_SNACK_CACHE`), so a pinned project evaluates offline.

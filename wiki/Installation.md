@@ -44,6 +44,27 @@ Download the right archive from [GitHub Releases](https://github.com/kicka5h/gec
 | Linux | ARM64 | `gecko_*_linux_arm64.tar.gz` |
 | Windows | x86_64 | `gecko_*_windows_amd64.zip` |
 
+## Build from source
+
+Gecko is a single static binary with no runtime dependencies. With Go
+installed and the source tree on disk (a clone, a tarball, or a copy carried
+into an isolated network):
+
+```bash
+go build -o gecko .          # add GOFLAGS=-mod=vendor after `go mod vendor` to build without network access
+./gecko --version
+```
+
+Copy the binary anywhere on `PATH`. Nothing else needs to be installed, and
+Gecko does not contact the project's hosting or any other service at run time.
+
+## Install from a mirror or an air-gapped network
+
+Release archives are plain `tar.gz`/`zip` files containing the `gecko` binary.
+Put them on any internal file server or artifact store and install with the
+same two steps: extract, then move `gecko` onto `PATH`. Check the archive
+against the `gecko_<version>_checksums.txt` file published with the release.
+
 ## Verify
 
 ```bash

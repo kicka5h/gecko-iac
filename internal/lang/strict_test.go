@@ -318,3 +318,16 @@ func TestAcrossNamesInstancesByItemNotPosition(t *testing.T) {
 		}
 	}
 }
+
+// A token that is not a field must be an error. It used to be skipped, so a
+// block with a forgotten 'end' silently swallowed whatever followed it,
+// including the store block that says where state lives.
+func TestStrayTokensInABlockAreErrors(t *testing.T) {
+	_, errs := ParseFile("territory \"site\"\n\nstore \"command\"\n  program: \"./state\"\nend\n", "main.scute")
+	if len(errs) == 0 {
+		t.Fatal("a store block swallowed by an unterminated territory block must be reported")
+	}
+	if !strings.Contains(errs[0].Error(), "Is an 'end' missing") {
+		t.Errorf("error should point at the missing end, got: %v", errs[0])
+	}
+}

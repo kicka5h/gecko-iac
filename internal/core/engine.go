@@ -442,6 +442,7 @@ const StateFormatVersion = 1
 func StampState(st *StackState) {
 	st.FormatVersion = StateFormatVersion
 	st.Version++
+	st.UpdatedAt = time.Now().UTC()
 	if st.Lineage == "" {
 		buf := make([]byte, 16)
 		if _, err := rand.Read(buf); err == nil {

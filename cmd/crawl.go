@@ -25,7 +25,7 @@ and the current real-world state, showing exactly what would change.
 Like a gecko crawling cautiously before striking — survey the terrain before
 committing. No changes are made during a crawl.`,
 	Flags: []Flag{
-		{Name: "workspace", Short: "w", Default: "", Usage: "Target workspace (overrides gecko.json)"},
+		{Name: "workspace", Short: "w", Default: "", Usage: "Target workspace"},
 		{Name: "stack", Short: "s", Default: "", Usage: "Specific stack to plan"},
 		{Name: "target", Short: "t", Default: "", Usage: "Plan only this resource (type::name)"},
 		{Name: "save", Default: "false", Usage: "Save plan to .gecko/plans/ for later use with gecko grip"},
@@ -292,10 +292,20 @@ func splitResourceID(id string) (resourceType, name string) {
 // It returns an error instead of falling back to anything else: planning or
 // applying without the real state would treat existing resources as new.
 func loadBackend(loaded *lang.LoadedStack) (core.StateBackend, string, error) {
+	config := loaded.BackendConfig
+	// Credentials for a remote store may come from secret().
+	if core.ContainsSecret(config) {
+		resolved, err := core.ResolveSecrets(config, secretResolverFor(loaded))
+		if err != nil {
+			return nil, "", fmt.Errorf("store %q: %w", loaded.BackendType, err)
+		}
+		config = resolved.(map[string]interface{})
+	}
 	return state.Open(state.Options{
 		Type:       loaded.BackendType,
-		Config:     loaded.BackendConfig,
+		Config:     config,
 		ProjectDir: loaded.ProjectDir,
+		Project:    loaded.Stack.Project,
 		StackName:  loaded.Stack.Name,
 		Workspace:  loaded.Stack.Workspace,
 	})

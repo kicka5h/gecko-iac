@@ -24,8 +24,32 @@ type LockInfo struct {
 
 // ErrLocked is returned when another process holds the state lock.
 type ErrLocked struct {
+	// Path says where the lock is: a lock file, or a description of a
+	// remote store.
 	Path string
 	Info LockInfo
+	// Detail is anything further the store said about the holder.
+	Detail string
+}
+
+// ErrHolderUnknown is returned by stores that can lock but cannot report
+// who holds the lock.
+var ErrHolderUnknown = errors.New("this state store does not report who holds the lock")
+
+// newLockInfo describes this process as a lock holder.
+func newLockInfo() (LockInfo, error) {
+	idBytes := make([]byte, 8)
+	if _, err := rand.Read(idBytes); err != nil {
+		return LockInfo{}, err
+	}
+	host, _ := os.Hostname()
+	return LockInfo{
+		ID:       "gecko-" + hex.EncodeToString(idBytes),
+		PID:      os.Getpid(),
+		Host:     host,
+		Command:  strings.Join(os.Args[1:], " "),
+		Acquired: time.Now().UTC(),
+	}, nil
 }
 
 func (e *ErrLocked) Error() string {
@@ -41,11 +65,15 @@ func (e *ErrLocked) Error() string {
 	if !e.Info.Acquired.IsZero() {
 		age = fmt.Sprintf(", held for %s", time.Since(e.Info.Acquired).Round(time.Second))
 	}
+	detail := ""
+	if e.Detail != "" {
+		detail = "\n  " + e.Detail
+	}
 	return fmt.Sprintf(
 		"state is locked by %s%s%s.\n"+
 			"  Wait for it to finish. If that process is gone, release the lock with: gecko clutch unlock\n"+
-			"  Lock file: %s",
-		who, what, age, e.Path)
+			"  Lock: %s%s",
+		who, what, age, e.Path, detail)
 }
 
 func (b *LocalBackend) lockFile(stackName, workspace string) string {
@@ -66,18 +94,11 @@ func (b *LocalBackend) Lock(_ context.Context, stackName, workspace string) (str
 	}
 	path := b.lockFile(stackName, workspace)
 
-	idBytes := make([]byte, 8)
-	if _, err := rand.Read(idBytes); err != nil {
+	info, err := newLockInfo()
+	if err != nil {
 		return "", err
 	}
-	host, _ := os.Hostname()
-	info := LockInfo{
-		ID:       "gecko-" + hex.EncodeToString(idBytes),
-		PID:      os.Getpid(),
-		Host:     host,
-		Command:  strings.Join(os.Args[1:], " "),
-		Acquired: time.Now().UTC(),
-	}
+	host := info.Host
 	data, err := json.Marshal(info)
 	if err != nil {
 		return "", err

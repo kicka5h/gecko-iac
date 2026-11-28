@@ -91,7 +91,6 @@ After `gecko hatch`, your project looks like:
 
 ```
 my-homelab/
-├── gecko.json              # Project config: providers, backend, workspaces
 ├── .geckoignore            # Files to exclude from gecko operations
 ├── stacks/
 │   ├── dev/
@@ -214,34 +213,33 @@ Gecko ships with providers for open-source cloud platforms:
 
 ## State Backends
 
-State can be stored anywhere:
+The state file is the only thing Gecko needs besides your `.scute` files, and
+you choose where it lives with a `store` block:
 
-```json
-// gecko.json
-{
-  "backend": {
-    "type": "local"
-  }
-}
+```scute
+# Default: inside the project, at .gecko/state/
+store "local"
+end
+
+# Any directory or mounted share
+store "local"
+  path: "/srv/gecko-state/customer-a"
+end
+
+# Any HTTP service
+store "http"
+  address:      "https://state.example.internal/{project}/{stack}/{workspace}"
+  lock_address: "https://state.example.internal/{project}/{stack}/{workspace}/lock"
+end
+
+# Anything else: a program you supply reads, writes and locks state
+store "command"
+  program: "./scripts/gecko-state"
+end
 ```
 
-```json
-// Remote: S3-compatible (MinIO works!)
-{
-  "backend": {
-    "type": "s3",
-    "config": {
-      "endpoint": "https://minio.local:9000",
-      "bucket": "gecko-state",
-      "prefix": "my-homelab/"
-    }
-  }
-}
-```
-
-Supported today: `local` (per project, under `.gecko/state/`). Planned: `s3` (+ MinIO), `gcs`, `etcd`, `postgres`
-
----
+Gecko has no dependency on any hosting platform or online service. See
+[State Backends](wiki/State-Backends.md).
 
 ## Secrets
 

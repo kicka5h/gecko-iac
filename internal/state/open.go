@@ -27,6 +27,8 @@ type Options struct {
 	// ProjectDir is the absolute project root. Relative local paths resolve
 	// against it.
 	ProjectDir string
+	// Project is the project name, available to backends as {project}.
+	Project string
 	// StackName and Workspace identify the state being opened. They are only
 	// used to detect state stranded in the legacy shared location.
 	StackName string
@@ -62,6 +64,7 @@ func (e *ErrLegacyState) Error() string {
 // substituting a backend that discards state would make the next apply
 // recreate everything.
 func Open(opts Options) (core.StateBackend, string, error) {
+	opts = applyEnv(opts)
 	switch strings.ToLower(strings.TrimSpace(opts.Type)) {
 	case "", "local":
 		dir, custom, err := localDir(opts)
@@ -78,12 +81,76 @@ func Open(opts Options) (core.StateBackend, string, error) {
 			return nil, "", err
 		}
 		return b, "local (" + dir + ")", nil
+	case "command":
+		b, err := NewCommandBackend(opts.Config, opts.ProjectDir)
+		if err != nil {
+			return nil, "", err
+		}
+		return b, b.describe(), nil
+	case "http":
+		b, err := NewHTTPBackend(opts.Config, opts.Project)
+		if err != nil {
+			return nil, "", err
+		}
+		return b, b.describe(), nil
 	default:
 		return nil, "", fmt.Errorf(
-			"state backend %q is not supported by this version of Gecko (supported: local).\n"+
-				"  Refusing to continue: running without a working backend would lose track of everything that is applied",
-			opts.Type)
+			"state backend %q is not supported by this version of Gecko (supported: %s).\n"+
+				"  Refusing to continue: running without a working backend would lose track of everything that is applied.\n"+
+				"  Any storage Gecko has no backend for can be used through store \"command\"",
+			opts.Type, strings.Join(SupportedBackends, ", "))
 	}
+}
+
+// SupportedBackends lists the store types this build implements.
+var SupportedBackends = []string{"local", "http", "command"}
+
+// Environment variables that choose the state store without editing the
+// project: GECKO_STORE_TYPE names the backend and GECKO_STORE_<FIELD> sets a
+// store field (GECKO_STORE_PATH, GECKO_STORE_ADDRESS, GECKO_STORE_PROGRAM,
+// ...). They take precedence over the store block.
+const (
+	EnvStoreType   = "GECKO_STORE_TYPE"
+	envStorePrefix = "GECKO_STORE_"
+)
+
+func applyEnv(opts Options) Options {
+	overrides := map[string]string{}
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, envStorePrefix) || name == EnvStoreType || value == "" {
+			continue
+		}
+		overrides[strings.ToLower(strings.TrimPrefix(name, envStorePrefix))] = value
+	}
+	envType := os.Getenv(EnvStoreType)
+	if envType == "" && len(overrides) == 0 {
+		return opts
+	}
+
+	config := map[string]interface{}{}
+	// A different backend type starts from an empty configuration: the
+	// block's fields were written for another backend.
+	if envType == "" || strings.EqualFold(envType, opts.Type) || (opts.Type == "" && strings.EqualFold(envType, "local")) {
+		for k, v := range opts.Config {
+			config[k] = v
+		}
+	}
+	for k, v := range overrides {
+		switch strings.ToLower(v) {
+		case "true":
+			config[k] = true
+		case "false":
+			config[k] = false
+		default:
+			config[k] = v
+		}
+	}
+	if envType != "" {
+		opts.Type = envType
+	}
+	opts.Config = config
+	return opts
 }
 
 // localDir resolves the directory the local backend should use and reports

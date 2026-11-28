@@ -15,18 +15,7 @@ Gecko ships with providers for the best open-source infrastructure tools. Every 
 
 ## Configuring providers
 
-Providers are declared in `gecko.json` and configured in your `.scute` file via `habitat` blocks.
-
-### gecko.json
-
-```json
-{
-  "providers": {
-    "proxmox": { "type": "proxmox", "config": { "endpoint": "https://pve.local:8006", "token_id": "gecko@pam!iac", "token_secret": "env:PROXMOX_TOKEN" } },
-    "fly":     { "type": "fly",     "config": { "org": "personal", "token": "env:FLY_API_TOKEN" } }
-  }
-}
-```
+Providers are declared and configured in your `.scute` files with `habitat` blocks. There is no separate project config file.
 
 ### .scute habitat blocks
 

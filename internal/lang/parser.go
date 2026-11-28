@@ -388,7 +388,14 @@ func (p *Parser) parseFieldsUntilEnd() ([]*Field, int) {
 		} else if p.check(NEWLINE) {
 			p.advance()
 		} else {
-			p.advance()
+			// Anything else is a mistake. Skipping it silently would, for
+			// example, let a block with a forgotten 'end' swallow the store
+			// block that follows it.
+			tok := p.cur()
+			p.errorf(tok, "unexpected %q inside a block — expected a field (name: value) or 'end'. Is an 'end' missing above this line?", tok.Literal)
+			for !p.check(NEWLINE) && !p.check(END) && !p.check(EOF) {
+				p.advance()
+			}
 		}
 		p.skipNL()
 	}
