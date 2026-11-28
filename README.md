@@ -315,63 +315,6 @@ After generating the file, review it, fill in your `habitat` credentials, then r
 
 ---
 
-## Multi-Runtime Support
-
-**Scute is the primary and recommended language.** For teams that prefer to embed infrastructure declarations in existing codebases, Gecko also provides SDKs:
-
-```python
-# Python SDK (pip install gecko-iac)
-import gecko
-
-stack = gecko.Stack(name="my-homelab", workspace="dev")
-stack.register_provider(gecko.providers.proxmox(
-    endpoint="https://proxmox.local:8006",
-    token_id="root@pam!gecko",
-    token_secret=os.environ["PROXMOX_TOKEN_SECRET"],
-    node="pve",
-))
-
-net = stack.resource("proxmox:network", name="vm-bridge", inputs={
-    "iface": "vmbr1",
-    "type":  "bridge",
-    "autostart": True,
-})
-
-stack.resource("proxmox:vm", name="web-01", depends_on=[net], inputs={
-    "name":   "web-01",
-    "memory": 2048,
-    "cores":  2,
-    "net0":   "virtio,bridge=vmbr1",
-})
-```
-
-```typescript
-// TypeScript SDK (npm install @gecko-iac/gecko)
-import * as gecko from "@gecko-iac/gecko";
-
-const stack = new gecko.Stack({ name: "my-homelab", workspace: "dev" });
-stack.registerProvider(new gecko.providers.fly.Provider({
-  apiToken: process.env.FLY_API_TOKEN,
-  org: "personal",
-  region: "sjc",
-}));
-
-const app = stack.resource("fly:app", {
-  name: "my-api",
-  inputs: { name: "my-api", org: "personal" },
-});
-
-stack.resource("fly:machine", {
-  name: "web",
-  dependsOn: [app],
-  inputs: { app: "my-api", image: "registry.fly.io/my-api:latest", size: "shared-cpu-1x" },
-});
-```
-
-All three runtimes produce the same resource graph and share the same state format, providers, and backends.
-
----
-
 ## Architecture Overview
 
 ```text
@@ -429,7 +372,7 @@ type Provider interface {
 ## Design Principles
 
 1. **FOSS-first** — every provider targets open-source infrastructure
-2. **Multi-runtime** — Go, Python, TypeScript, HCL are all first-class
+2. **One language** — Scute, built for declaring infrastructure; Terraform and Pulumi state can be imported with `gecko cross`
 3. **Dependency graph** — declare resources, Gecko figures out the order
 4. **Drift detection** — Gecko continuously reconciles declared vs actual state
 5. **State resilience** — state saved after each resource, never lost on partial failure

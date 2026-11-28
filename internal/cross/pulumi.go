@@ -109,9 +109,87 @@ func cleanPulumiInputs(inputs map[string]interface{}) map[string]interface{} {
 	return out
 }
 
-// normalizePulumiInputs applies type-specific field extraction for Pulumi resources.
+// normalizePulumiInputs maps a Pulumi resource's inputs onto the fields the
+// matching Gecko resource type uses. Pulumi names inputs in camelCase; Gecko
+// uses the same snake_case names as the Terraform importer, so both sources
+// produce the same Scute. Types without a case pass through unchanged.
 func normalizePulumiInputs(pulumiType string, res *ImportedResource) {
 	inputs := res.Inputs
+	var clean map[string]interface{}
 
-	_ = inputs // no provider-specific normalization yet
+	switch pulumiType {
+	case "openstack:compute/instance:Instance":
+		clean = pickRenamed(inputs,
+			"name", "name",
+			"flavorId", "flavor_id",
+			"flavorName", "flavor_name",
+			"imageId", "image_id",
+			"imageName", "image_name",
+			"keyPair", "key_pair",
+			"securityGroups", "security_groups",
+			"userData", "user_data",
+			"availabilityZone", "availability_zone")
+		// Like the Terraform importer, take the first attached network.
+		if networks, ok := inputs["networks"].([]interface{}); ok && len(networks) > 0 {
+			if first, ok := networks[0].(map[string]interface{}); ok {
+				if uuid, ok := first["uuid"].(string); ok && uuid != "" {
+					clean["network_id"] = uuid
+				}
+				if name, ok := first["name"].(string); ok && name != "" {
+					clean["network"] = name
+				}
+			}
+		}
+
+	case "openstack:networking/network:Network":
+		clean = pickRenamed(inputs,
+			"name", "name",
+			"adminStateUp", "admin_state_up",
+			"shared", "shared",
+			"external", "external")
+
+	case "openstack:networking/subnet:Subnet":
+		clean = pickRenamed(inputs,
+			"name", "name",
+			"cidr", "cidr",
+			"networkId", "network_id",
+			"ipVersion", "ip_version",
+			"gatewayIp", "gateway_ip",
+			"enableDhcp", "enable_dhcp",
+			"dnsNameservers", "dns_nameservers")
+
+	case "openstack:networking/secGroup:SecGroup":
+		clean = pickRenamed(inputs,
+			"name", "name",
+			"description", "description")
+
+	case "openstack:blockstorage/volumeV3:VolumeV3":
+		clean = pickRenamed(inputs,
+			"name", "name",
+			"size", "size",
+			"description", "description",
+			"volumeType", "volume_type")
+
+	default:
+		return
+	}
+
+	// The resource is named after its real name when it has one; the URN
+	// name is only Pulumi's logical name and often carries a random suffix.
+	if name, ok := inputs["name"].(string); ok && name != "" {
+		res.Name = sanitizeName(name)
+	}
+	res.Inputs = clean
+}
+
+// pickRenamed copies the listed inputs under new names. Arguments after the
+// map are pairs: the source key, then the name to store it under.
+func pickRenamed(inputs map[string]interface{}, pairs ...string) map[string]interface{} {
+	clean := make(map[string]interface{})
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if v, ok := inputs[pairs[i]]; ok {
+			clean[pairs[i+1]] = v
+		}
+	}
+	return clean
 }

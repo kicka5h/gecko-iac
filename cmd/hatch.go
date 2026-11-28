@@ -22,7 +22,7 @@ Creates a .scute stack file and project layout based on your selected
 FOSS infrastructure stack. No external config files required.`,
 	Args: []string{"project-name"},
 	Flags: []Flag{
-		{Name: "runtime", Short: "r", Default: "scute", Usage: "Stack runtime: go, python, typescript, hcl"},
+		{Name: "runtime", Short: "r", Default: "scute", Usage: "Project language. Only scute is available"},
 		{Name: "providers", Short: "p", Default: "proxmox", Usage: "Comma-separated providers: proxmox, fly, gitea, minio"},
 		{Name: "workspace", Short: "w", Default: "dev", Usage: "Initial workspace name"},
 		{Name: "backend", Short: "b", Default: "local", Usage: "State backend: local, s3, gcs, etcd, postgres"},
@@ -46,6 +46,13 @@ func runHatch(args []string, flags map[string]string) error {
 
 	projectName = strings.ToLower(strings.ReplaceAll(projectName, " ", "-"))
 	runtime := flagVal(flags, "runtime", "scute")
+	if runtime != "scute" {
+		// Scaffolding files for SDKs that do not exist would leave the user
+		// with a project nothing can run.
+		msg := fmt.Sprintf("--runtime %s is not available: Gecko projects are written in Scute. There are no Go, Python, TypeScript or HCL SDKs", runtime)
+		ui.Error(msg)
+		return fmt.Errorf("unsupported runtime %q", runtime)
+	}
 	providers := strings.Split(flagVal(flags, "providers", "proxmox"), ",")
 	workspace := flagVal(flags, "workspace", "dev")
 	backend := flagVal(flags, "backend", "local")
@@ -142,155 +149,9 @@ func createProjectLayout(name, runtime string, providers []string, workspace, ba
 	}
 
 	// Write example stack file based on runtime
-	stackContent := generateStackFile(name, runtime, providers, workspace, backend)
-	mainFile := mainFileName(runtime)
+	stackContent := generateScuteStack(name, providers, workspace, backend)
+	mainFile := "main.scute"
 	return os.WriteFile(filepath.Join(workspace, mainFile), []byte(stackContent), 0644)
-}
-
-func mainFileName(runtime string) string {
-	switch runtime {
-	case "python":
-		return "__main__.py"
-	case "typescript":
-		return "index.ts"
-	case "hcl":
-		return "main.hcl"
-	case "go":
-		return "main.go"
-	default: // scute
-		return "main.scute"
-	}
-}
-
-func generateStackFile(name, runtime string, providers []string, workspace, backend string) string {
-	switch runtime {
-	case "scute", "":
-		return generateScuteStack(name, providers, workspace, backend)
-	case "python":
-		return fmt.Sprintf(`import gecko
-
-stack = gecko.Stack(name=%q, workspace=%q)
-
-# Configure providers
-%s
-# Define your resources here
-# Example: proxmox VM
-# vm = gecko.Resource(stack, "proxmox:vm", name="web-01",
-#     inputs={"node": "pve", "cores": 2, "memory": 4096})
-
-gecko.export(stack)
-`, name, workspace, pythonProviders(providers))
-
-	case "typescript":
-		return fmt.Sprintf(`import * as gecko from "@gecko-iac/gecko";
-
-const stack = new gecko.Stack({ name: %q, workspace: %q });
-
-// Configure providers
-%s
-// Define your resources here
-// Example:
-// const vm = new gecko.Resource(stack, "proxmox:vm", {
-//   name: "web-01",
-//   inputs: { node: "pve", cores: 2, memory: 4096 }
-// });
-
-export default stack;
-`, name, workspace, tsProviders(providers))
-
-	default: // Go
-		return fmt.Sprintf(`package main
-
-import (
-	"context"
-
-	"github.com/gecko-iac/gecko/core"
-	%s
-)
-
-func main() {
-	ctx := context.Background()
-
-	// Create your stack
-	stack := core.NewStack(%q, "main", %q)
-
-	// Register providers
-	%s
-	// ─── Define Resources ─────────────────────────────────────────────────────
-	// Declare your infrastructure below. Gecko computes a dependency graph
-	// automatically and applies changes in the correct order.
-	//
-	// Example: Proxmox VM
-	// vmID := stack.Resource(core.ResourceArgs{
-	// 	Type: "proxmox:vm",
-	// 	Name: "web-01",
-	// 	Inputs: core.Inputs{
-	// 		"node":   "pve",
-	// 		"cores":  2,
-	// 		"memory": 4096,
-	// 		"clone":  "ubuntu-template",
-	// 	},
-	// })
-	//
-	// Example: Network depending on VM
-	// _ = stack.Resource(core.ResourceArgs{
-	// 	Type:      "proxmox:network",
-	// 	Name:      "vmbr1",
-	// 	DependsOn: []core.ResourceID{vmID},
-	// 	Inputs: core.Inputs{
-	// 		"node":   "pve",
-	// 		"iface":  "vmbr1",
-	// 		"cidr":   "10.10.10.1/24",
-	// 	},
-	// })
-	_ = ctx
-	_ = stack
-}
-`, goImports(providers), name, workspace, goProviders(providers))
-	}
-}
-
-func goImports(providers []string) string {
-	var imports []string
-	for _, p := range providers {
-		switch strings.TrimSpace(p) {
-		case "proxmox":
-			imports = append(imports, `"github.com/gecko-iac/gecko/providers/proxmox"`)
-		case "fly":
-			imports = append(imports, `"github.com/gecko-iac/gecko/providers/fly"`)
-		}
-	}
-	if len(imports) == 0 {
-		return ""
-	}
-	return strings.Join(imports, "\n\t")
-}
-
-func goProviders(providers []string) string {
-	var lines []string
-	for _, p := range providers {
-		p = strings.TrimSpace(p)
-		lines = append(lines, fmt.Sprintf(`stack.RegisterProvider(%s.NewProvider(nil))`, p))
-	}
-	return strings.Join(lines, "\n\t")
-}
-
-func pythonProviders(providers []string) string {
-	var lines []string
-	for _, p := range providers {
-		p = strings.TrimSpace(p)
-		lines = append(lines, fmt.Sprintf(`stack.register_provider(gecko.providers.%s())`, p))
-	}
-	return strings.Join(lines, "\n") + "\n\n"
-}
-
-func tsProviders(providers []string) string {
-	var lines []string
-	for _, p := range providers {
-		p = strings.TrimSpace(p)
-		lines = append(lines, fmt.Sprintf(`stack.registerProvider(new gecko.providers.%s.Provider());`, p))
-	}
-	return strings.Join(lines, "\n") + "\n\n"
 }
 
 func writeGeckoIgnore() {
