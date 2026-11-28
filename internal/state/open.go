@@ -45,7 +45,7 @@ func (e *ErrLegacyState) Error() string {
 	return fmt.Sprintf(
 		"found state at the old shared location %s, which every project on this machine used to write to.\n"+
 			"  State now lives per project, at %s.\n"+
-			"  If the old file belongs to this project, adopt it:\n"+
+			"  If the old file belongs to this project, adopt it with 'gecko clutch adopt', or by hand:\n"+
 			"      mkdir -p %q && cp %q %q\n"+
 			"  If it belongs to another project, set %s=1 to start this project with empty state.",
 		e.LegacyPath, e.NewPath,

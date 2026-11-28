@@ -173,14 +173,23 @@ are read and rewritten in the current one on the next change.
 
 ## gecko clutch
 
-Manage workspaces.
+Manage the stacks, workspaces and state files of a project. See
+[State Backends](State-Backends) for the model.
 
-```bash
-gecko clutch                           # list workspaces
-gecko clutch new --name production     # create workspace
-gecko clutch select production         # switch active workspace
-gecko crawl --workspace staging        # plan against specific workspace
-```
+| Subcommand | What it does |
+|---|---|
+| `list` | List every state in the project with its resource count |
+| `show` | Show where the current state lives, its lineage, serial and resources |
+| `new <workspace>` | Create a workspace directory |
+| `select <workspace>` | Make a workspace the project default |
+| `remove <workspace>` | Delete a workspace's state (must be empty, or `--force`) |
+| `forget <type::name>` | Remove one resource from state without destroying it |
+| `pull` | Print the current state as JSON |
+| `push <file>` | Replace the current state from a file (`-` for stdin) |
+| `adopt` | Copy state from the old shared location into the project |
+| `unlock` | Release a lock left by a run that did not exit cleanly |
+
+Use `--stack` and `--workspace` to choose which state a subcommand acts on.
 
 ## gecko cross
 

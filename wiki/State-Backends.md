@@ -33,6 +33,63 @@ Gecko stops with an error, rather than guessing, when:
   the same `path`);
 - the `store` block names a backend this version does not implement.
 
+### Stacks and workspaces
+
+One project can hold any number of independent states. Each stack/workspace
+pair has its own file:
+
+```
+<project>/.gecko/state/<stack>.<workspace>.json
+```
+
+- A **workspace** is a directory of `.scute` files such as `dev/` or `prod/`.
+- A **stack** is a subdirectory of the project with its own workspaces, for
+  example one per customer or per site. The project root itself is the stack
+  named `main`.
+
+```
+msp-project/
+  .gecko/                  marks the project root
+  customer-a/dev/main.scute
+  customer-a/prod/main.scute
+  customer-b/dev/main.scute
+```
+
+```bash
+gecko crawl --stack customer-a --workspace prod
+gecko grip  --stack customer-a --workspace prod
+```
+
+`--stack` can also come from `$GECKO_STACK`. The workspace comes from
+`--workspace`, then `$GECKO_WORKSPACE`, then `gecko clutch select`, then
+`dev`. `crawl` and `grip` print the state they are about to use.
+
+Gecko does not guess between stacks: if several contain the requested
+workspace and no stack was named, the command stops and asks for `--stack`.
+The project root is the nearest directory containing `.gecko/`, so the same
+state is found from anywhere inside the project.
+
+Every state file carries a **lineage** (a random ID given on first write) and
+a **serial** that increases with each save. They identify a state and its
+history wherever the file is copied.
+
+### Managing state
+
+```bash
+gecko clutch list                    # every state in the project
+gecko clutch show                    # location, lineage, serial, resources
+gecko clutch new staging             # create a workspace directory
+gecko clutch select prod             # default workspace for this project
+gecko clutch remove staging          # delete an empty state
+gecko clutch forget proxmox:vm::db   # stop tracking a resource; it keeps running
+gecko clutch pull > backup.json      # export the current state
+gecko clutch push backup.json        # replace the current state
+gecko clutch adopt                   # take over state from the old shared location
+```
+
+`push` refuses a file with a different lineage or an older serial unless
+`--force` is given. `remove` refuses a state that still tracks resources.
+
 ### Locking
 
 Commands that change state (`grip`, `molt`, `burrow`, `crawl --refresh`) take

@@ -44,7 +44,7 @@ func runGrip(args []string, flags map[string]string) error {
 
 	ui.PrintBannerSmall("grip")
 
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 	autoApprove := flagSet(flags, "auto-approve") || flagSet(flags, "y")
 	planFile := flagVal(flags, "plan", "")
 	target := flagVal(flags, "target", "")
@@ -55,7 +55,7 @@ func runGrip(args []string, flags map[string]string) error {
 	// 1. Load project
 	spin := ui.NewSpinner("Loading Scute project")
 	spin.Start()
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
@@ -79,13 +79,14 @@ func runGrip(args []string, flags map[string]string) error {
 	// 3. Load state backend
 	spin = ui.NewSpinner("Loading current state")
 	spin.Start()
-	stateBackend, _, err := loadBackend(loaded)
+	stateBackend, stateDesc, err := loadBackend(loaded)
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
 		return err
 	}
 	spin.Stop(true)
+	ui.Label("State", fmt.Sprintf("%s/%s in %s", loaded.Stack.Name, loaded.Stack.Workspace, stateDesc))
 
 	// 4. Build engine
 	engine := core.NewEngine(loaded.Stack, stateBackend)

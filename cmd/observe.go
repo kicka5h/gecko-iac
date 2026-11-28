@@ -41,7 +41,7 @@ func runMolt(args []string, flags map[string]string) error {
 
 	ui.PrintBannerSmall("molt")
 
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 	autoApprove := flagSet(flags, "auto-approve") || flagSet(flags, "y")
 	target := flagVal(flags, "target", "")
 
@@ -51,7 +51,7 @@ func runMolt(args []string, flags map[string]string) error {
 	// 1. Load project
 	spin := ui.NewSpinner("Loading Scute project")
 	spin.Start()
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
@@ -367,10 +367,10 @@ func runBask(args []string, flags map[string]string) error {
 
 	ui.PrintBannerSmall("bask")
 
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 
 	// 1. Load project for name/workspace info
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		ui.Error(fmt.Sprintf("No Gecko project found: %s", err))
 		return err

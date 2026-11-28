@@ -12,7 +12,10 @@ import (
 
 // LoadOptions configures how a Scute project is loaded
 type LoadOptions struct {
-	ProjectDir   string
+	ProjectDir string
+	// Stack selects a stack: a subdirectory of the project with its own
+	// workspaces and its own state. Empty or "main" means the project root.
+	Stack        string
 	Workspace    string
 	VarOverrides map[string]string // --var name=value from CLI
 }
@@ -26,6 +29,7 @@ type LoadedStack struct {
 	BackendType   string                 // "local", "s3", "etcd", "postgres" — from store block
 	BackendConfig map[string]interface{} // backend-specific config fields
 	ProjectDir    string                 // absolute path to the project root
+	StackDir      string                 // directory the stack's files were loaded from
 }
 
 // LoadProject finds, parses, and evaluates all .scute files for a workspace,
@@ -45,7 +49,12 @@ func LoadProject(opts LoadOptions) (*LoadedStack, error) {
 		workspace = "dev"
 	}
 
-	files, err := FindScuteFiles(dir, workspace)
+	stackName, stackDir, err := ResolveStack(dir, opts.Stack)
+	if err != nil {
+		return nil, err
+	}
+
+	files, err := FindScuteFiles(stackDir, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +62,7 @@ func LoadProject(opts LoadOptions) (*LoadedStack, error) {
 		return nil, fmt.Errorf(
 			"no .scute files found in %s (workspace: %s)\n"+
 				"  Try: gecko hatch <name> --providers proxmox",
-			dir, workspace,
+			stackDir, workspace,
 		)
 	}
 
@@ -119,7 +128,7 @@ func LoadProject(opts LoadOptions) (*LoadedStack, error) {
 		merged.ProjectName = filepath.Base(dir)
 	}
 
-	stack := core.NewStack(merged.ProjectName, "main", merged.Workspace)
+	stack := core.NewStack(merged.ProjectName, stackName, merged.Workspace)
 	for _, rr := range merged.Resources {
 		stack.Resource(rr.Args)
 	}
@@ -131,6 +140,7 @@ func LoadProject(opts LoadOptions) (*LoadedStack, error) {
 		BackendType:   merged.BackendType,
 		BackendConfig: merged.BackendConfig,
 		ProjectDir:    dir,
+		StackDir:      stackDir,
 	}, nil
 }
 
@@ -146,10 +156,30 @@ func FindProjectRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return FindProjectRootFrom(cwd)
+}
 
-	// Pass 1: walk up
-	dir := cwd
-	for {
+// FindProjectRootFrom locates the project root starting at dir.
+//
+// A directory holding .gecko/ (or a legacy gecko.json) is an explicit project
+// root and wins over anything else, so the same root, and therefore the same
+// state, is found from any directory inside the project. Only when no such
+// marker exists does a directory that merely contains .scute files count.
+func FindProjectRootFrom(start string) (string, error) {
+	// Pass 1: walk up to the nearest explicit marker.
+	for dir := start; ; {
+		if hasProjectMarker(dir) {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+
+	// Pass 2: walk up to the nearest directory with .scute files.
+	for dir := start; ; {
 		if isProjectRoot(dir) {
 			return dir, nil
 		}
@@ -160,14 +190,11 @@ func FindProjectRoot() (string, error) {
 		dir = parent
 	}
 
-	// Pass 2: walk down into immediate subdirectories of cwd only (depth=1 then recurse
-	// into promising dirs, skipping known large/irrelevant trees).
-	found := ""
-	_ = filepath.WalkDir(cwd, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || found != "" {
-			return nil
-		}
-		if !d.IsDir() || path == cwd {
+	// Pass 3: walk down. Several candidates mean several projects (or one
+	// project's stacks without a marker); picking one would be a guess.
+	var found []string
+	_ = filepath.WalkDir(start, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || path == start {
 			return nil
 		}
 		// Skip directories that are never project roots
@@ -177,16 +204,36 @@ func FindProjectRoot() (string, error) {
 			return filepath.SkipDir
 		}
 		if isProjectRoot(path) {
-			found = path
-			return filepath.SkipAll
+			found = append(found, path)
+			return filepath.SkipDir
 		}
 		return nil
 	})
-	if found != "" {
-		return found, nil
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("no Gecko project found in %s or any subdirectory\n  Run 'gecko hatch <name>' to create one", start)
+	case 1:
+		return found[0], nil
+	default:
+		shown := found
+		if len(shown) > 5 {
+			shown = shown[:5]
+		}
+		return "", fmt.Errorf(
+			"%d directories below %s contain .scute files (%s, ...), so the project root is ambiguous.\n"+
+				"  cd into one of them, or mark %s as the project root by creating a .gecko directory in it",
+			len(found), start, strings.Join(shown, ", "), start)
 	}
+}
 
-	return "", fmt.Errorf("no Gecko project found in %s or any subdirectory\n  Run 'gecko hatch <name>' to create one", cwd)
+// hasProjectMarker reports whether dir is explicitly marked as a project
+// root.
+func hasProjectMarker(dir string) bool {
+	if info, err := os.Stat(filepath.Join(dir, ".gecko")); err == nil && info.IsDir() {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(dir, "gecko.json"))
+	return err == nil
 }
 
 func isProjectRoot(dir string) bool {
@@ -208,6 +255,30 @@ func isProjectRoot(dir string) bool {
 	return false
 }
 
+// DefaultStack is the name of the stack rooted at the project directory.
+const DefaultStack = "main"
+
+// ResolveStack turns a --stack value into a stack name and the directory its
+// files live in. The default stack is the project root; any other stack is
+// the subdirectory of that name.
+func ResolveStack(projectDir, stack string) (name, dir string, err error) {
+	if stack == "" || stack == DefaultStack {
+		return DefaultStack, projectDir, nil
+	}
+	for _, r := range stack {
+		ok := r == '-' || r == '_' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !ok {
+			return "", "", fmt.Errorf("stack name %q may only contain letters, digits, '-' and '_'", stack)
+		}
+	}
+	dir = filepath.Join(projectDir, stack)
+	info, statErr := os.Stat(dir)
+	if statErr != nil || !info.IsDir() {
+		return "", "", fmt.Errorf("stack %q not found: %s is not a directory", stack, dir)
+	}
+	return stack, dir, nil
+}
+
 // FindScuteFiles returns the ordered list of .scute files to evaluate for
 // the given workspace. It searches only immediate subdirectories of the
 // project root for a directory whose name matches the workspace, then falls
@@ -218,8 +289,10 @@ func FindScuteFiles(projectDir, workspace string) ([]string, error) {
 		return nil, err
 	}
 
-	// Pass 1: look for an immediate subdirectory named after the workspace.
-	// Supports layouts like: dev/, stacks/dev/, envs/dev/, workspaces/dev/
+	// Pass 1: look for a subdirectory named after the workspace, either
+	// directly (dev/) or one level down (stacks/dev/, envs/dev/).
+	var nested [][]string
+	var nestedIn []string
 	for _, e := range entries {
 		if !e.IsDir() || e.Name() == ".gecko" {
 			continue
@@ -230,15 +303,22 @@ func FindScuteFiles(projectDir, workspace string) ([]string, error) {
 			return scuteFilesIn(candidate), nil
 		}
 		// One level deeper: <projectDir>/<parent>/dev/
-		if sub, err := os.ReadDir(candidate); err == nil {
-			for _, s := range sub {
-				if s.IsDir() && s.Name() == workspace {
-					if files := scuteFilesIn(filepath.Join(candidate, s.Name())); len(files) > 0 {
-						return files, nil
-					}
-				}
-			}
+		if files := scuteFilesIn(filepath.Join(candidate, workspace)); len(files) > 0 {
+			nested = append(nested, files)
+			nestedIn = append(nestedIn, e.Name())
 		}
+	}
+	switch len(nested) {
+	case 0:
+	case 1:
+		return nested[0], nil
+	default:
+		// Several subdirectories each hold this workspace: they are separate
+		// stacks. Loading one of them by accident would plan it against the
+		// wrong state, so refuse to guess.
+		return nil, fmt.Errorf(
+			"workspace %q exists in several stacks (%s). Choose one with --stack <name>",
+			workspace, strings.Join(nestedIn, ", "))
 	}
 
 	// Pass 2: fall back to .scute files directly in the project root.

@@ -8,7 +8,6 @@ import (
 
 	"github.com/gecko-iac/gecko/internal/core"
 	"github.com/gecko-iac/gecko/internal/lang"
-	"github.com/gecko-iac/gecko/internal/state"
 	"github.com/gecko-iac/gecko/internal/ui"
 )
 
@@ -129,7 +128,7 @@ func runBurrow(args []string, flags map[string]string) error {
 	resourceType := core.ResourceType(args[0])
 	externalID := args[1]
 	name := flagVal(flags, "name", "")
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 	dryRun := flagSet(flags, "dry-run")
 
 	if name == "" {
@@ -149,7 +148,7 @@ func runBurrow(args []string, flags map[string]string) error {
 	// Load the project so provider credentials come from the stack config.
 	spin := ui.NewSpinner("Loading Scute project")
 	spin.Start()
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
@@ -366,139 +365,6 @@ func runScale(args []string, flags map[string]string) error {
 
 	fmt.Println()
 	ui.Success(fmt.Sprintf("Scaled %s successfully.", resource))
-	fmt.Println()
-	return nil
-}
-
-// ─── gecko clutch ─────────────────────────────────────────────────────────────
-
-var clutchCmd = &Command{
-	Name:    "clutch",
-	Short:   "Manage stacks (create, list, select, remove)",
-	Aliases: []string{"stack", "stacks", "workspace"},
-	Long: `gecko clutch manages stacks and workspaces.
-Like a gecko clutch of eggs — each one is a distinct, isolated environment.
-
-Stacks are named configurations within a project. The active workspace
-determines which stack is targeted by gecko crawl, grip, molt, etc.`,
-	Args: []string{"subcommand"},
-	Flags: []Flag{
-		{Name: "name", Short: "n", Default: "", Usage: "Stack/workspace name"},
-		{Name: "workspace", Short: "w", Default: "", Usage: "Workspace to act on (for unlock)"},
-		{Name: "yes", Short: "y", Default: "false", Usage: "Skip confirmation"},
-	},
-	Run: runClutch,
-}
-
-func runClutch(args []string, flags map[string]string) error {
-	ui.PrintBannerSmall("clutch")
-
-	sub := "list"
-	if len(args) > 0 {
-		sub = args[0]
-	}
-
-	switch sub {
-	case "unlock":
-		return runClutchUnlock(flags)
-
-	case "new", "create":
-		name := flagVal(flags, "name", "")
-		if name == "" && len(args) > 1 {
-			name = args[1]
-		}
-		if name == "" {
-			ui.Error("name is required: gecko clutch new --name <workspace>")
-			return fmt.Errorf("name required")
-		}
-		s := ui.NewSpinner(fmt.Sprintf("Creating workspace %q", name))
-		s.Start()
-		time.Sleep(400 * time.Millisecond)
-		s.Stop(true)
-		ui.Success(fmt.Sprintf("Workspace %q created. Use 'gecko clutch select %s' to switch.", name, name))
-
-	case "select", "use":
-		name := flagVal(flags, "name", "")
-		if name == "" && len(args) > 1 {
-			name = args[1]
-		}
-		ui.Success(fmt.Sprintf("Active workspace set to %q", name))
-
-	case "remove", "rm":
-		name := flagVal(flags, "name", "")
-		if name == "" && len(args) > 1 {
-			name = args[1]
-		}
-		if ui.Confirm(fmt.Sprintf("Remove workspace %q and all its state?", name)) {
-			ui.Success(fmt.Sprintf("Workspace %q removed.", name))
-		}
-
-	default: // list
-		ui.Header("Workspaces")
-		ui.TableHeader("Workspace", "Resources", "Last Applied", "Status")
-		ui.TableRow("✦ dev (active)", "13", "2 minutes ago", ui.StatusTag("healthy"))
-		ui.TableRow("  staging", "8", "1 hour ago", ui.StatusTag("healthy"))
-		ui.TableRow("  prod", "21", "3 days ago", ui.StatusTag("healthy"))
-		fmt.Println()
-		fmt.Printf("  %sRun %sgecko clutch select <name>%s to switch workspaces.%s\n\n",
-			ui.GeckoMuted, ui.GeckoTeal, ui.GeckoMuted, ui.Reset)
-	}
-
-	return nil
-}
-
-// runClutchUnlock removes a state lock left behind by a gecko process that
-// did not exit cleanly.
-func runClutchUnlock(flags map[string]string) error {
-	workspace := flagVal(flags, "workspace", flagVal(flags, "name", "dev"))
-
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
-	if err != nil {
-		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
-		return err
-	}
-	backend, _, err := loadBackend(loaded)
-	if err != nil {
-		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
-		return err
-	}
-	unlocker, ok := backend.(interface {
-		LockHolder(stackName, workspace string) (*state.LockInfo, error)
-		ForceUnlock(stackName, workspace string) (*state.LockInfo, error)
-	})
-	if !ok {
-		err := fmt.Errorf("this state backend does not support removing a lock by hand")
-		ui.Error(err.Error())
-		return err
-	}
-
-	holder, err := unlocker.LockHolder(loaded.Stack.Name, workspace)
-	if err != nil {
-		ui.Warn(fmt.Sprintf("The lock file could not be read: %s", err))
-	} else if holder == nil {
-		ui.Info(fmt.Sprintf("Workspace %q is not locked.", workspace))
-		fmt.Println()
-		return nil
-	} else {
-		ui.Header("Current Lock")
-		ui.Label("Workspace", workspace)
-		ui.Label("Held by", fmt.Sprintf("process %d on %s", holder.PID, holder.Host))
-		ui.Label("Command", "gecko "+holder.Command)
-		ui.Label("Since", holder.Acquired.Local().Format(time.RFC1123))
-		fmt.Println()
-	}
-
-	ui.Warn("Removing the lock while that process is still running can corrupt state.")
-	if !flagSet(flags, "yes") && !ui.Confirm("Remove the lock?") {
-		ui.Info("Lock left in place.")
-		fmt.Println()
-		return nil
-	}
-	if _, err := unlocker.ForceUnlock(loaded.Stack.Name, workspace); err != nil {
-		ui.Error(fmt.Sprintf("Could not remove the lock: %s", err))
-		return err
-	}
-	ui.Success(fmt.Sprintf("Lock removed for workspace %q.", workspace))
 	fmt.Println()
 	return nil
 }

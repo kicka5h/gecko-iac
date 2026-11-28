@@ -42,7 +42,7 @@ func runCrawl(args []string, flags map[string]string) error {
 
 	ui.PrintBannerSmall("crawl")
 
-	workspace := flagVal(flags, "workspace", "dev")
+	workspace := currentWorkspace(flags)
 	target := flagVal(flags, "target", "")
 	showDiff := !flagSet(flags, "compact")
 	outputJSON := flagSet(flags, "json")
@@ -58,7 +58,7 @@ func runCrawl(args []string, flags map[string]string) error {
 	// 1. Load project
 	spin := ui.NewSpinner("Loading Scute project")
 	spin.Start()
-	loaded, err := lang.LoadProject(lang.LoadOptions{Workspace: workspace})
+	loaded, err := lang.LoadProject(loadOptions(flags, workspace))
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Failed to load project: %s", err))
@@ -82,13 +82,16 @@ func runCrawl(args []string, flags map[string]string) error {
 	// 3. Load state backend
 	spin = ui.NewSpinner("Loading current state")
 	spin.Start()
-	stateBackend, _, err := loadBackend(loaded)
+	stateBackend, stateDesc, err := loadBackend(loaded)
 	if err != nil {
 		spin.Stop(false)
 		ui.Error(fmt.Sprintf("Cannot open state: %s", err))
 		return err
 	}
 	spin.Stop(true)
+	if !outputJSON {
+		ui.Label("State", fmt.Sprintf("%s/%s in %s", loaded.Stack.Name, loaded.Stack.Workspace, stateDesc))
+	}
 
 	// 4. Create engine and run plan
 	spin = ui.NewSpinner("Computing resource dependency graph")

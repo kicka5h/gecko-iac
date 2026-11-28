@@ -59,3 +59,32 @@ func TestEngineAcceptsUnstampedStateAndStampsOnSave(t *testing.T) {
 		t.Fatalf("state not stamped: %+v", backend.state)
 	}
 }
+
+func TestStateGetsALineageOnceAndRejectsNewerFormats(t *testing.T) {
+	backend := &memBackend{}
+	e := NewEngine(NewStack("proj", "main", "dev"), backend)
+	ctx := context.Background()
+
+	st, err := e.loadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.saveState(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	first := backend.state.Lineage
+	if first == "" || backend.state.FormatVersion != StateFormatVersion {
+		t.Fatalf("state not stamped: %+v", backend.state)
+	}
+	if err := e.saveState(ctx, backend.state); err != nil {
+		t.Fatal(err)
+	}
+	if backend.state.Lineage != first {
+		t.Error("lineage changed on a later save")
+	}
+
+	backend.state.FormatVersion = StateFormatVersion + 1
+	if _, err := e.Plan(ctx); err == nil || !strings.Contains(err.Error(), "newer Gecko") {
+		t.Errorf("newer state format accepted: %v", err)
+	}
+}

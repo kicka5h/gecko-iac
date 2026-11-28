@@ -4,6 +4,8 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -403,6 +405,10 @@ func (e *Engine) loadState(ctx context.Context) (*StackState, error) {
 	if st.Resources == nil {
 		st.Resources = make(map[ResourceID]*ResourceState)
 	}
+	if st.FormatVersion > StateFormatVersion {
+		return nil, fmt.Errorf("state for %s/%s was written by a newer Gecko (format %d; this version reads up to %d). Upgrade Gecko",
+			e.stack.Name, e.stack.Workspace, st.FormatVersion, StateFormatVersion)
+	}
 	if err := CheckStateOwner(st, e.stack.Project); err != nil {
 		return nil, err
 	}
@@ -415,7 +421,23 @@ func (e *Engine) saveState(ctx context.Context, st *StackState) error {
 	st.Project = e.stack.Project
 	st.StackName = e.stack.Name
 	st.Workspace = e.stack.Workspace
+	StampState(st)
 	return e.stateBackend.Save(ctx, e.stack.Name, e.stack.Workspace, st)
+}
+
+// StateFormatVersion is the state file layout this version writes.
+const StateFormatVersion = 1
+
+// StampState gives a state its format version and, on first write, a
+// lineage.
+func StampState(st *StackState) {
+	st.FormatVersion = StateFormatVersion
+	if st.Lineage == "" {
+		buf := make([]byte, 16)
+		if _, err := rand.Read(buf); err == nil {
+			st.Lineage = hex.EncodeToString(buf)
+		}
+	}
 }
 
 // CheckStateOwner reports an error when state recorded for one project is
@@ -569,6 +591,12 @@ func providerNameForType(t ResourceType) string {
 
 // StackState holds the full serialized state for a stack+workspace
 type StackState struct {
+	// FormatVersion is the layout of this file. Lineage is a random ID given
+	// to a state when it is first written; together with Version (a serial
+	// that increases on every save) it identifies one state and its history
+	// wherever the file is moved or copied.
+	FormatVersion int
+	Lineage       string
 	Project   string // project that owns this state; guards against cross-project reuse
 	StackName string
 	Workspace string
