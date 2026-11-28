@@ -8,6 +8,7 @@ where it lives is your choice:
 | Store | Use it when |
 |---|---|
 | [`local`](#local-default) | State lives on a disk or a mounted share, inside or outside the repository |
+| [`s3`](#s3) | You run MinIO, Ceph or another S3-compatible object store |
 | [`http`](#http) | A service you run can hold the state behind a URL |
 | [`command`](#command) | Anything else: Gecko calls a program you supply to read, write and lock state |
 
@@ -128,6 +129,42 @@ project has no state of its own, it stops and prints the command to adopt the
 file. Copy it into the project if it belongs there, or set
 `GECKO_IGNORE_LEGACY_STATE=1` to start the project with empty state.
 
+## s3
+
+Any S3-compatible object store: MinIO, Ceph RGW, Garage, SeaweedFS, AWS S3 and
+others. Gecko speaks the S3 API directly; there is no SDK and no default
+endpoint.
+
+```
+store "s3"
+  endpoint:   "https://minio.example.internal:9000"
+  bucket:     "gecko-state"
+  prefix:     "customer-a"            # optional; one bucket can hold many projects
+  access_key: secret("state.s3.access")
+  secret_key: secret("state.s3.secret")
+end
+```
+
+| Field | Default | |
+|---|---|---|
+| `endpoint` | required | The store's URL. Plain `http://` needs `allow_insecure_http: true` |
+| `bucket` | required | Must already exist |
+| `prefix` | none | Folder inside the bucket |
+| `access_key`, `secret_key` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Use `secret()` or `env()` rather than literals |
+| `session_token` | `AWS_SESSION_TOKEN` | For temporary credentials |
+| `region` | `us-east-1` | Most self-hosted stores accept the default |
+| `path_style` | `true` | `false` addresses the bucket as `bucket.host` (AWS style) |
+| `timeout_seconds` | `60` | |
+
+State is stored at `<prefix>/<stack>.<workspace>.json`. The lock is the object
+`<prefix>/<stack>.<workspace>.json.lock`, created with a conditional write
+(`If-None-Match: *`) so that only one of two simultaneous runs can take it.
+The store must support conditional writes: MinIO and AWS S3 do. A store that
+does not is reported as an error rather than used without a lock.
+
+A missing bucket or refused credentials are errors; Gecko never reads them as
+"no state yet". Turn on bucket versioning to keep a history of state.
+
 ## command
 
 Gecko runs a program you supply for every state operation, so state can live
@@ -228,43 +265,15 @@ run against a different store in CI or on a customer's network:
 
 | Variable | Effect |
 |---|---|
-| `GECKO_STORE_TYPE` | Store type: `local`, `http` or `command` |
+| `GECKO_STORE_TYPE` | Store type: `local`, `s3`, `http` or `command` |
 | `GECKO_STORE_<FIELD>` | Sets one field, for example `GECKO_STORE_PATH`, `GECKO_STORE_ADDRESS`, `GECKO_STORE_LOCK_ADDRESS`, `GECKO_STORE_PROGRAM`, `GECKO_STORE_ARGS` (space-separated) |
 
 When `GECKO_STORE_TYPE` names a different type than the block, the block's
 fields are ignored.
 
-> **Status:** `local`, `http` and `command` are implemented. The backends
-> below are planned; selecting one is an error until it ships. Until then,
-> `command` reaches any of them through a small script.
-
-## s3 (+ MinIO)
-
-S3-compatible object storage. Works with AWS S3, MinIO, Cloudflare R2, and any S3-compatible endpoint.
-
-```json
-{
-  "backend": {
-    "type": "s3",
-    "config": {
-      "endpoint":          "https://minio.local:9000",
-      "bucket":            "gecko-state",
-      "prefix":            "my-homelab/",
-      "access_key_id":     "REPLACE_ME",
-      "secret_access_key": "REPLACE_ME",
-      "region":            "us-east-1",
-      "force_path_style":  true
-    }
-  }
-}
-```
-
-Set credentials via environment variables instead of hardcoding:
-
-```bash
-export GECKO_S3_ACCESS_KEY_ID=...
-export GECKO_S3_SECRET_ACCESS_KEY=...
-```
+> **Status:** `local`, `s3`, `http` and `command` are implemented. The
+> backends below are planned; selecting one is an error until it ships. Until
+> then, `command` reaches any of them through a small script.
 
 ## etcd
 

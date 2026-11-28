@@ -226,6 +226,14 @@ store "local"
   path: "/srv/gecko-state/customer-a"
 end
 
+# S3-compatible object storage (MinIO, Ceph, AWS S3, ...)
+store "s3"
+  endpoint:   "https://minio.example.internal:9000"
+  bucket:     "gecko-state"
+  access_key: secret("state.s3.access")
+  secret_key: secret("state.s3.secret")
+end
+
 # Any HTTP service
 store "http"
   address:      "https://state.example.internal/{project}/{stack}/{workspace}"

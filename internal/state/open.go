@@ -87,6 +87,12 @@ func Open(opts Options) (core.StateBackend, string, error) {
 			return nil, "", err
 		}
 		return b, b.describe(), nil
+	case "s3":
+		b, err := NewS3Backend(opts.Config)
+		if err != nil {
+			return nil, "", err
+		}
+		return b, b.describe(), nil
 	case "http":
 		b, err := NewHTTPBackend(opts.Config, opts.Project)
 		if err != nil {
@@ -103,7 +109,7 @@ func Open(opts Options) (core.StateBackend, string, error) {
 }
 
 // SupportedBackends lists the store types this build implements.
-var SupportedBackends = []string{"local", "http", "command"}
+var SupportedBackends = []string{"local", "s3", "http", "command"}
 
 // Environment variables that choose the state store without editing the
 // project: GECKO_STORE_TYPE names the backend and GECKO_STORE_<FIELD> sets a

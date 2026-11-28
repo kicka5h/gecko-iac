@@ -66,6 +66,14 @@ store "local"
   path: "/srv/gecko-state/customer-a"
 end
 
+# S3-compatible object storage
+store "s3"
+  endpoint:   "https://minio.example.internal:9000"
+  bucket:     "gecko-state"
+  access_key: secret("state.s3.access")
+  secret_key: secret("state.s3.secret")
+end
+
 # Any HTTP service
 store "http"
   address:      "https://state.example.internal/{project}/{stack}/{workspace}"
@@ -84,6 +92,7 @@ end
 | Type | Description |
 |---|---|
 | `local` | JSON files in the project, or at `path` |
+| `s3` | Any S3-compatible object store (MinIO, Ceph, AWS S3, ...) |
 | `http` | Any HTTP service that can GET, PUT and lock a document |
 | `command` | A program you supply; reaches any storage |
 

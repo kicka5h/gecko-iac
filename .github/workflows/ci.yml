@@ -219,6 +219,42 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" \
             sh /src/scripts/smoke.sh /src/gecko-smoke
 
+  # The S3 state backend against a real S3-compatible server.
+  s3-backend:
+    name: S3 backend (MinIO)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=geckotest -e MINIO_ROOT_PASSWORD=geckotest-secret \
+            minio/minio server /data
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:9000/minio/health/live && exit 0
+            sleep 1
+          done
+          docker logs minio
+          exit 1
+
+      - name: Test against MinIO
+        env:
+          GECKO_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          GECKO_TEST_S3_ACCESS_KEY: geckotest
+          GECKO_TEST_S3_SECRET_KEY: geckotest-secret
+        run: |
+          set -o pipefail
+          go test -run 'TestS3' -v ./internal/state | tee s3-test.log
+          grep -q -- '--- PASS: TestS3BackendAgainstARealServer' s3-test.log
+
   # Build the release artifacts exactly as a release would, without
   # publishing, and install each Linux package with its own package manager.
   packages:
