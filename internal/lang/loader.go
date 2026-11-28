@@ -66,53 +66,7 @@ func LoadProject(opts LoadOptions) (*LoadedStack, error) {
 		)
 	}
 
-	merged := &EvalResult{
-		Outputs: make(map[string]Value),
-		Vars:    make(map[string]Value),
-	}
-	var allErrors []error
-
-	for _, f := range files {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			allErrors = append(allErrors, fmt.Errorf("cannot read %s: %w", f, err))
-			continue
-		}
-
-		prog, parseErrs := ParseFile(string(src), f)
-		allErrors = append(allErrors, parseErrs...)
-		if len(parseErrs) > 0 {
-			continue
-		}
-
-		eval := NewEvaluator(f)
-		for k, v := range opts.VarOverrides {
-			eval.marks[k] = StringVal{V: v}
-			eval.scope.set(k, StringVal{V: v})
-		}
-
-		result, evalErrs := eval.Eval(prog)
-		allErrors = append(allErrors, evalErrs...)
-
-		if result.ProjectName != "" {
-			merged.ProjectName = result.ProjectName
-		}
-		if result.Workspace != "" {
-			merged.Workspace = result.Workspace
-		}
-		merged.Providers = append(merged.Providers, result.Providers...)
-		merged.Resources = append(merged.Resources, result.Resources...)
-		if result.BackendType != "" {
-			merged.BackendType = result.BackendType
-			merged.BackendConfig = result.BackendConfig
-		}
-		for k, v := range result.Outputs {
-			merged.Outputs[k] = v
-		}
-		for k, v := range result.Vars {
-			merged.Vars[k] = v
-		}
-	}
+	merged, allErrors := evalFiles(files, workspace, opts.VarOverrides)
 
 	if countHardErrors(allErrors) > 0 {
 		return nil, combineErrors(allErrors)
@@ -142,6 +96,42 @@ func LoadProject(opts LoadOptions) (*LoadedStack, error) {
 		ProjectDir:    dir,
 		StackDir:      stackDir,
 	}, nil
+}
+
+// evalFiles parses every file of a workspace and evaluates them as one
+// program, so a mark, camouflage value or resource declared in one file can
+// be used in any other.
+func evalFiles(files []string, workspace string, overrides map[string]string) (*EvalResult, []error) {
+	empty := &EvalResult{Outputs: make(map[string]Value), Vars: make(map[string]Value)}
+	if len(files) == 0 {
+		return empty, nil
+	}
+
+	var errs []error
+	program := &Program{Pos: Pos{File: files[0], Line: 1}}
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("cannot read %s: %w", f, err))
+			continue
+		}
+		prog, parseErrs := ParseFile(string(src), f)
+		errs = append(errs, parseErrs...)
+		if prog != nil {
+			program.Statements = append(program.Statements, prog.Statements...)
+		}
+	}
+	if len(errs) > 0 {
+		return empty, errs
+	}
+
+	// All files of a workspace share a directory, which is where file()
+	// paths are resolved from.
+	eval := NewEvaluator(files[0])
+	eval.result.Workspace = workspace
+	eval.scope.set("workspace", StringVal{V: workspace})
+	eval.SetOverrides(overrides)
+	return eval.Eval(program)
 }
 
 // FindProjectRoot locates the Gecko project root from the current working directory.
@@ -625,6 +615,9 @@ type CheckResult struct {
 	Errors   []error
 	Warnings []string
 	Stats    CheckStats
+	// Evaluated is the evaluated project when parsing succeeded, so callers
+	// can run further checks (for example against providers).
+	Evaluated *EvalResult
 }
 
 // CheckStats counts declarations in the project
@@ -645,14 +638,24 @@ func Check(projectDir, workspace string) *CheckResult {
 		return result
 	}
 	result.Stats.Files = len(files)
+
+	// Parse each file for statistics and syntax errors.
+	parsedCleanly := true
 	for _, f := range files {
 		src, err := os.ReadFile(f)
 		if err != nil {
 			result.Errors = append(result.Errors, err)
+			parsedCleanly = false
 			continue
 		}
 		prog, errs := ParseFile(string(src), f)
-		result.Errors = append(result.Errors, errs...)
+		if len(errs) > 0 {
+			result.Errors = append(result.Errors, errs...)
+			parsedCleanly = false
+		}
+		if prog == nil {
+			continue
+		}
 		for _, stmt := range prog.Statements {
 			switch stmt.(type) {
 			case *SpawnBlock:
@@ -666,7 +669,50 @@ func Check(projectDir, workspace string) *CheckResult {
 			}
 		}
 	}
+
+	// Snack files that sit in the project are checked for syntax even when
+	// nothing imports them yet.
+	for _, f := range snackFilesUnder(projectDir) {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			result.Errors = append(result.Errors, err)
+			continue
+		}
+		if _, errs := ParseSnackFile(string(src), f); len(errs) > 0 {
+			result.Errors = append(result.Errors, errs...)
+		}
+	}
+
+	// Then evaluate, which is what finds undefined references, wrong types,
+	// duplicate names and broken snack imports. No provider is contacted.
+	if parsedCleanly && len(files) > 0 {
+		evaluated, errs := evalFiles(files, workspace, nil)
+		result.Errors = append(result.Errors, errs...)
+		result.Evaluated = evaluated
+	}
 	return result
+}
+
+// snackFilesUnder lists .snack files below dir, skipping tool directories.
+func snackFilesUnder(dir string) []string {
+	var files []string
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".gecko", "node_modules", "vendor":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".snack") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	return files
 }
 
 // ─── Error Helpers ────────────────────────────────────────────────────────────

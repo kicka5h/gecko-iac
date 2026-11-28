@@ -50,7 +50,16 @@ func register(cmd *Command) {
 }
 
 // Execute is the main entry point for the CLI
-func Execute() error {
+func Execute() (err error) {
+	// A crash must not look like a normal exit, and should say what to do.
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "\ngecko hit an internal error: %v\n"+
+				"This is a bug in Gecko, not in your configuration. Please report it with the command you ran.\n", r)
+			err = fmt.Errorf("internal error: %v", r)
+		}
+	}()
+
 	args := os.Args[1:]
 
 	if len(args) == 0 {

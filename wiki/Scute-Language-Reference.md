@@ -18,6 +18,25 @@ signal      — stack outputs
 
 ---
 
+## Order and files
+
+Scute is declarative. Blocks may appear in any order, and a workspace may be
+split across any number of `.scute` files in its directory: they are read as
+one program, so a mark, camouflage value or resource declared in one file can
+be used in another. Gecko evaluates each block after the blocks it refers to.
+
+Two rules follow from that:
+
+- Every `mark`, `signal`, `habitat` and resource name must be unique in the
+  workspace. Resource names are unique across types, because a resource is
+  referred to by name alone (`@name`).
+- Blocks that refer to each other in a cycle are an error.
+
+Names may contain `-`, so `replicas-1` is one name. For subtraction, put
+spaces around the operator: `replicas - 1`.
+
+---
+
 ## territory
 
 Declares the stack name and active workspace.
@@ -111,6 +130,20 @@ GECKO_VAR_BASE_DOMAIN=prod.example.com gecko grip
 | `bool` | `true`, `false` |
 | `list` | `[1, 2, 3]` |
 | `map` | `{key: "value"}` |
+
+### Values and precedence
+
+A mark takes its value from, in order:
+
+1. `--var name=value` on the command line (repeat the flag for several marks);
+2. the environment variable `GECKO_VAR_<NAME>`;
+3. its default.
+
+A mark with none of the three is an error. The value must match the declared
+type: `mark replicas number: "three"` is rejected, and so is
+`--var replicas=three`. A string that reads as a number or boolean is accepted
+for those types, because `env()` returns strings. Lists and maps are passed as
+JSON: `--var teams='["a","b"]'`. A `--var` that names no mark is an error.
 
 ---
 

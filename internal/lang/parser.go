@@ -229,8 +229,12 @@ func (p *Parser) parseSpawn(protected bool) *SpawnBlock {
 			// needs: @resource or needs: [@a, @b]
 			p.advance()
 			p.expect(COLON)
-			dep := p.parseExpr()
-			b.Needs = append(b.Needs, dep)
+			b.Needs = append(b.Needs, p.parseExpr())
+			// needs: @a, @b — a comma-separated list on one line
+			for p.curRaw().Type == COMMA {
+				p.advance()
+				b.Needs = append(b.Needs, p.parseExpr())
+			}
 		case NEWLINE:
 			p.advance()
 		default:
