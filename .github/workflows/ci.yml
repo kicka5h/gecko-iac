@@ -39,6 +39,21 @@ jobs:
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
 
+      # Providers are measured separately (#66). Everything else must stay
+      # above the floor; raise the number when coverage rises, never lower it
+      # to make a change pass.
+      - name: Coverage floor for core packages
+        env:
+          FLOOR: "60.0"
+        run: |
+          go test -coverprofile=core.out ./cmd/... ./internal/... > /dev/null
+          total=$(go tool cover -func=core.out | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "Core coverage: ${total}% (floor: ${FLOOR}%)"
+          awk -v t="$total" -v f="$FLOOR" 'BEGIN { exit (t + 0 < f + 0) ? 1 : 0 }' || {
+            echo "::error::Core coverage ${total}% is below the floor of ${FLOOR}%"
+            exit 1
+          }
+
       - name: Upload coverage
         uses: codecov/codecov-action@v4
         with:
