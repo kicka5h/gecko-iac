@@ -348,6 +348,7 @@ type SnackImport struct {
 	Pos    Pos
 	Name   string // local alias for this snack instance
 	Source string // file path, URL, or registry ref
+	Export string // export to instantiate; empty means "same as alias, or the only export"
 	Params []*Field
 }
 

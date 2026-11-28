@@ -123,6 +123,17 @@ type Evaluator struct {
 	spawnByName map[string]*ResourceResult // for @ references
 	marks       map[string]Value
 	camouflage  map[string]Value
+
+	// namePrefix is prepended to every resource this evaluator declares. A
+	// snack instance sets it to "<alias>-" so its resources cannot collide
+	// with the importer's, while references inside the snack keep using the
+	// short names.
+	namePrefix string
+	// sandbox is non-nil while evaluating a snack and limits what its code
+	// may read from the machine.
+	sandbox *snackSandbox
+	// snackAliases records the import aliases already used in this file.
+	snackAliases map[string]Pos
 }
 
 // NewEvaluator creates an evaluator for a .scute file
@@ -294,24 +305,27 @@ func (e *Evaluator) evalSpawn(b *SpawnBlock) {
 	inputs := make(core.Inputs)
 	e.collectFields(b.Fields, b.Whens, inputs, &deps)
 
+	fullName := e.namePrefix + b.Name
 	rr := &ResourceResult{
 		TypeStr:   b.TypeStr,
-		Name:      b.Name,
+		Name:      fullName,
 		Protected: b.Protected,
 		DependsOn: deps,
 		Args: core.ResourceArgs{
 			Type:      core.ResourceType(b.TypeStr),
-			Name:      b.Name,
+			Name:      fullName,
 			Inputs:    inputs,
 			DependsOn: deps,
 			Protected: b.Protected,
 		},
 	}
 
+	// References use the name as written in this file; the resource itself
+	// carries the prefixed name.
 	e.spawnByName[b.Name] = rr
 	// Register the spawn in scope so future @name references resolve
 	e.scope.set(b.Name, ResourceRefVal{
-		ID:      core.ResourceID(fmt.Sprintf("%s::%s", b.TypeStr, b.Name)),
+		ID:      core.ResourceID(fmt.Sprintf("%s::%s", b.TypeStr, fullName)),
 		Outputs: make(map[string]Value),
 	})
 
@@ -358,7 +372,7 @@ func (e *Evaluator) evalSpawnAcross(b *SpawnBlock) {
 				suffix = "-" + v.String()
 			}
 		}
-		instanceName := b.Name + suffix
+		instanceName := e.namePrefix + b.Name + suffix
 
 		var deps []core.ResourceID
 		for _, needsExpr := range b.Needs {
@@ -565,6 +579,9 @@ func (e *Evaluator) evalRef(n *Reference) Value {
 
 	// env.NAME
 	if root == "env" && len(n.Parts) > 1 {
+		if !e.sandboxAllows(n.Pos, "env") {
+			return NullVal{}
+		}
 		return StringVal{V: os.Getenv(n.Parts[1])}
 	}
 
@@ -699,16 +716,33 @@ func (e *Evaluator) evalFn(n *FunctionCall) Value {
 	switch n.Name {
 	// ── Environment & Secrets ──────────────────────────────────────────────
 	case "env":
+		if !e.sandboxAllows(n.Pos, "env") {
+			return NullVal{}
+		}
 		return StringVal{V: os.Getenv(argStr(0))}
 
 	case "secret":
+		if !e.sandboxAllows(n.Pos, "secret") {
+			return NullVal{}
+		}
 		// Resolved by secrets backend at apply-time; return a typed sentinel
 		return StringVal{V: fmt.Sprintf("${secret:%s}", argStr(0))}
 
 	case "file":
+		if !e.sandboxAllows(n.Pos, "file") {
+			return NullVal{}
+		}
 		path := argStr(0)
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(e.baseDir, path)
+		}
+		if e.sandbox != nil {
+			confined, err := confineToRoot(e.sandbox.fileRoot, path)
+			if err != nil {
+				e.err(n.Pos, "file(): %v", err)
+				return NullVal{}
+			}
+			path = confined
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
