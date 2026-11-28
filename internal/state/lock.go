@@ -7,11 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/gecko-iac/gecko/internal/fsx"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/gecko-iac/gecko/internal/fsx"
 )
 
 // LockInfo is what a lock file records about its holder.

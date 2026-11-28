@@ -15,12 +15,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/gecko-iac/gecko/internal/fsx"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/gecko-iac/gecko/internal/fsx"
 )
 
 // SecretBackend is a flat key/value view of secrets.
