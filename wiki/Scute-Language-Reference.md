@@ -307,7 +307,23 @@ across services as item
 end
 ```
 
+### How instances are named
+
+Each instance is named after its item, not its position:
+
+| `across` over | Instance names |
+|---|---|
+| `["backend", "data"]` | `team-backend`, `team-data` |
+| `1..3` | `worker-1`, `worker-2`, `worker-3` |
+| a map | one per key, in sorted key order: `vm-db`, `vm-web` |
+| a list of maps | the `key` or `name` field of each map |
+
+Because the name comes from the item, adding or removing an item leaves the
+other instances untouched. Items must be usable in a name (letters, digits,
+`-`, `_`, `.`), and two items that produce the same name are an error.
+
 ---
+
 
 ## snack — reusable modules
 

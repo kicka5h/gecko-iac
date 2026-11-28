@@ -542,15 +542,21 @@ func (e *Evaluator) evalSpawnAcross(b *SpawnBlock) {
 	case ListVal:
 		items = iv.V
 	case MapVal:
-		for k, v := range iv.V {
-			items = append(items, MapVal{V: map[string]Value{"key": StringVal{k}, "value": v}})
+		// Sorted, so the order of instances is the same on every run.
+		keys := make([]string, 0, len(iv.V))
+		for k := range iv.V {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			items = append(items, MapVal{V: map[string]Value{"key": StringVal{k}, "value": iv.V[k]}})
 		}
 	default:
 		e.err(b.Pos, "across requires a list or map, got %s", iter.valueType())
 		return
 	}
 
-	for i, item := range items {
+	for _, item := range items {
 		child := newScope(e.scope)
 		// item is the direct element; item.key/item.value for maps
 		child.set("item", item)
@@ -566,14 +572,15 @@ func (e *Evaluator) evalSpawnAcross(b *SpawnBlock) {
 		savedScope := e.scope
 		e.scope = child
 
-		suffix := fmt.Sprintf("-%d", i)
-		if sv, ok := item.(StringVal); ok {
-			suffix = "-" + sv.V
-		} else if mv, ok := item.(MapVal); ok {
-			if v, ok2 := mv.V["value"]; ok2 {
-				suffix = "-" + v.String()
-			}
+		// An instance is identified by its item, never by its position, so
+		// adding or removing an item leaves the other instances alone.
+		key, keyErr := acrossKey(item)
+		if keyErr != nil {
+			e.err(b.Pos, "spawn %q across: %v", b.Name, keyErr)
+			e.scope = savedScope
+			continue
 		}
+		suffix := "-" + key
 		instanceName := e.namePrefix + b.Name + suffix
 		if !e.declare("resource", b.Name+suffix, b.Pos) {
 			e.scope = savedScope
@@ -1453,4 +1460,47 @@ func (e *Evaluator) collectNeeds(b *SpawnBlock, deps *[]core.ResourceID) {
 	for _, expr := range b.Needs {
 		add(e.evalExpr(expr), expr.nodePos())
 	}
+}
+
+// acrossKey derives the stable part of an instance name from the item being
+// iterated: the string or number itself, the key when iterating a map, or
+// the `key` or `name` field of a map in a list.
+func acrossKey(item Value) (string, error) {
+	var key string
+	switch t := item.(type) {
+	case StringVal:
+		key = t.V
+	case NumberVal:
+		key = t.String()
+	case BoolVal:
+		key = t.String()
+	case MapVal:
+		for _, field := range []string{"key", "name"} {
+			if v, ok := t.V[field]; ok {
+				switch v.(type) {
+				case StringVal, NumberVal:
+					key = v.String()
+				}
+				if key != "" {
+					break
+				}
+			}
+		}
+		if key == "" {
+			return "", fmt.Errorf("each item needs a `key` or `name` field to identify its instance")
+		}
+	default:
+		return "", fmt.Errorf("cannot identify an instance from a %s item; use strings, numbers or maps with a `name`", item.valueType())
+	}
+	if key == "" {
+		return "", fmt.Errorf("an item is empty, so its instance cannot be named")
+	}
+	for _, r := range key {
+		ok := r == '-' || r == '_' || r == '.' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !ok {
+			return "", fmt.Errorf("item %q cannot be used in a resource name (letters, digits, '-', '_' and '.' only); "+
+				"iterate a map and use its keys instead", key)
+		}
+	}
+	return key, nil
 }

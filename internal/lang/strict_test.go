@@ -284,3 +284,37 @@ func TestShippedExamplesEvaluate(t *testing.T) {
 		}
 	}
 }
+
+func TestAcrossNamesInstancesByItemNotPosition(t *testing.T) {
+	names := func(src string) []string {
+		t.Helper()
+		res, errs := evalSrc(t, src)
+		mustNoErrors(t, errs)
+		var out []string
+		for _, r := range res.Resources {
+			out = append(out, r.Name)
+		}
+		return out
+	}
+	join := func(s []string) string { return strings.Join(s, ",") }
+
+	if got := join(names("spawn \"p:t\" as \"w\" across 1..3\n  n: item\nend\n")); got != "w-1,w-2,w-3" {
+		t.Errorf("range: %s", got)
+	}
+	// Shifting the range keeps the surviving instances' names.
+	if got := join(names("spawn \"p:t\" as \"w\" across 2..4\n  n: item\nend\n")); got != "w-2,w-3,w-4" {
+		t.Errorf("shifted range: %s", got)
+	}
+	if got := join(names("camouflage\n  sizes:\n    web: 2\n    db: 4\n  end\nend\nspawn \"p:t\" as \"vm\" across sizes\n  cores: item.value\nend\n")); got != "vm-db,vm-web" {
+		t.Errorf("map: %s", got)
+	}
+
+	for name, src := range map[string]string{
+		"list of lists": "spawn \"p:t\" as \"w\" across [[1], [2]]\n  n: 1\nend\n",
+		"bad character": "spawn \"p:t\" as \"w\" across [\"a b\"]\n  n: 1\nend\n",
+	} {
+		if _, errs := evalSrc(t, src); len(errs) == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
