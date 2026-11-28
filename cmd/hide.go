@@ -262,4 +262,3 @@ func promptHidden(label string) (string, error) {
 	}
 	return strings.TrimRight(line, "\r\n"), nil
 }
-

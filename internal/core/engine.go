@@ -43,32 +43,32 @@ type Outputs map[string]interface{}
 
 // ResourceArgs holds everything needed to declare a resource
 type ResourceArgs struct {
-	Type    ResourceType
-	Name    string
-	Inputs  Inputs
+	Type      ResourceType
+	Name      string
+	Inputs    Inputs
 	DependsOn []ResourceID
-	Tags    map[string]string
+	Tags      map[string]string
 	Protected bool // prevent accidental deletion
 }
 
 // ResourceState represents the full state of a resource at a point in time
 type ResourceState struct {
-	ID          ResourceID     `json:"id"`
-	Type        ResourceType   `json:"type"`
-	Name        string         `json:"name"`
-	Status      ResourceStatus `json:"status"`
-	Inputs      Inputs         `json:"inputs"`
-	Outputs     Outputs        `json:"outputs"`
-	Tags        map[string]string `json:"tags,omitempty"`
-	Protected   bool           `json:"protected,omitempty"`
+	ID        ResourceID        `json:"id"`
+	Type      ResourceType      `json:"type"`
+	Name      string            `json:"name"`
+	Status    ResourceStatus    `json:"status"`
+	Inputs    Inputs            `json:"inputs"`
+	Outputs   Outputs           `json:"outputs"`
+	Tags      map[string]string `json:"tags,omitempty"`
+	Protected bool              `json:"protected,omitempty"`
 	// DependsOn is recorded so resources can be destroyed in a safe order
 	// after their declaration has been removed.
-	DependsOn []ResourceID `json:"depends_on,omitempty"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	ProviderID  string         `json:"provider_id"`
-	ExternalID  string         `json:"external_id,omitempty"` // ID on the provider side
-	Error       string         `json:"error,omitempty"`
+	DependsOn  []ResourceID `json:"depends_on,omitempty"`
+	CreatedAt  time.Time    `json:"created_at"`
+	UpdatedAt  time.Time    `json:"updated_at"`
+	ProviderID string       `json:"provider_id"`
+	ExternalID string       `json:"external_id,omitempty"` // ID on the provider side
+	Error      string       `json:"error,omitempty"`
 }
 
 // ─── Provider Interface ────────────────────────────────────────────────────────
@@ -146,11 +146,11 @@ func (d *Diff) HasChanges() bool {
 
 // Node is a resource in the dependency graph
 type Node struct {
-	ID       ResourceID
-	Args     ResourceArgs
-	State    *ResourceState
-	Deps     []ResourceID
-	Visited  bool
+	ID      ResourceID
+	Args    ResourceArgs
+	State   *ResourceState
+	Deps    []ResourceID
+	Visited bool
 }
 
 // Graph is a directed acyclic graph of resource dependencies
@@ -608,13 +608,13 @@ type StackState struct {
 	// wherever the file is moved or copied.
 	FormatVersion int
 	Lineage       string
-	Project   string // project that owns this state; guards against cross-project reuse
-	StackName string
-	Workspace string
-	Version   int
-	Resources map[ResourceID]*ResourceState
-	UpdatedAt time.Time
-	Metadata  map[string]string
+	Project       string // project that owns this state; guards against cross-project reuse
+	StackName     string
+	Workspace     string
+	Version       int
+	Resources     map[ResourceID]*ResourceState
+	UpdatedAt     time.Time
+	Metadata      map[string]string
 }
 
 // StateBackend persists and retrieves stack state

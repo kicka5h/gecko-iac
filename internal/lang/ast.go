@@ -56,9 +56,9 @@ func (p *Program) nodeString() string { return fmt.Sprintf("Program(%d)", len(p.
 //	  workspace: "dev"
 //	end
 type TerritoryBlock struct {
-	Pos    Pos
-	Name   string
-	Fields []*Field
+	Pos     Pos
+	Name    string
+	Fields  []*Field
 	EndLine int // source line of the closing `end`, for the formatter
 }
 
@@ -71,9 +71,9 @@ func (b *TerritoryBlock) nodeString() string { return fmt.Sprintf("territory %q"
 //	  endpoint: "https://pve.example.com:8006"
 //	end
 type HabitatBlock struct {
-	Pos    Pos
-	Name   string
-	Fields []*Field
+	Pos     Pos
+	Name    string
+	Fields  []*Field
 	EndLine int // source line of the closing `end`, for the formatter
 }
 
@@ -99,10 +99,10 @@ type SpawnBlock struct {
 	Fields    []*Field
 	Whens     []*WhenBlock
 	Needs     []Node // explicit @resource dependencies
-	EndLine int // source line of the closing `end`, for the formatter
+	EndLine   int    // source line of the closing `end`, for the formatter
 }
 
-func (b *SpawnBlock) nodePos() Pos       { return b.Pos }
+func (b *SpawnBlock) nodePos() Pos { return b.Pos }
 func (b *SpawnBlock) nodeString() string {
 	return fmt.Sprintf("spawn %q as %q", b.TypeStr, b.Name)
 }
@@ -113,10 +113,10 @@ func (b *SpawnBlock) nodeString() string {
 //	mark app_name string: "myapp"
 //	mark debug    bool:   false
 type MarkDecl struct {
-	Pos      Pos
-	Name     string
-	TypeHint TokenType // TYPE_STRING, TYPE_NUMBER, etc.
-	Default  Node
+	Pos         Pos
+	Name        string
+	TypeHint    TokenType // TYPE_STRING, TYPE_NUMBER, etc.
+	Default     Node
 	Description string
 }
 
@@ -131,8 +131,8 @@ func (m *MarkDecl) nodeString() string { return fmt.Sprintf("mark %s", m.Name) }
 //	  prefix:  "#{app}-#{workspace}"
 //	end
 type CamouflageBlock struct {
-	Pos    Pos
-	Fields []*Field
+	Pos     Pos
+	Fields  []*Field
 	EndLine int // source line of the closing `end`, for the formatter
 }
 
@@ -152,7 +152,7 @@ type SignalBlock struct {
 	Value       Node
 	Description string
 	Sensitive   bool
-	EndLine int // source line of the closing `end`, for the formatter
+	EndLine     int // source line of the closing `end`, for the formatter
 }
 
 func (b *SignalBlock) nodePos() Pos       { return b.Pos }
@@ -165,9 +165,9 @@ func (b *SignalBlock) nodeString() string { return fmt.Sprintf("signal %q", b.Na
 //	  bucket:   "gecko-state"
 //	end
 type StoreBlock struct {
-	Pos    Pos
-	Type   string // "local", "s3", "etcd", "postgres"
-	Fields []*Field
+	Pos     Pos
+	Type    string // "local", "s3", "etcd", "postgres"
+	Fields  []*Field
 	EndLine int // source line of the closing `end`, for the formatter
 }
 
@@ -201,8 +201,8 @@ type WhenBlock struct {
 	Condition Node
 	Then      []*Field
 	Else      []*Field
-	ElseLine int // source line of `else` (0 if none), for the formatter
-	EndLine  int // source line of the closing `end`, for the formatter
+	ElseLine  int // source line of `else` (0 if none), for the formatter
+	EndLine   int // source line of the closing `end`, for the formatter
 }
 
 func (w *WhenBlock) nodePos() Pos       { return w.Pos }
@@ -255,8 +255,8 @@ func (n *NullLiteral) nodeString() string { return "null" }
 // SubBlock is an inline nested block (e.g. resources: ... end)
 // This is how Scute handles nested objects — no braces, just indented fields + end
 type SubBlock struct {
-	Pos    Pos
-	Fields []*Field
+	Pos     Pos
+	Fields  []*Field
 	EndLine int // source line of the closing `end`, for the formatter
 }
 
@@ -280,7 +280,7 @@ type ResourceRef struct {
 	Field string // empty if just @name
 }
 
-func (r *ResourceRef) nodePos() Pos       { return r.Pos }
+func (r *ResourceRef) nodePos() Pos { return r.Pos }
 func (r *ResourceRef) nodeString() string {
 	if r.Field != "" {
 		return fmt.Sprintf("@%s.%s", r.Name, r.Field)
@@ -315,7 +315,7 @@ type BinaryExpr struct {
 	Right Node
 }
 
-func (b *BinaryExpr) nodePos() Pos       { return b.Pos }
+func (b *BinaryExpr) nodePos() Pos { return b.Pos }
 func (b *BinaryExpr) nodeString() string {
 	return fmt.Sprintf("(%s %s %s)", b.Left.nodeString(), b.Op, b.Right.nodeString())
 }
@@ -383,11 +383,11 @@ func joinDots(parts []string) string {
 //	  replicas:  3
 //	end
 type SnackImport struct {
-	Pos    Pos
-	Name   string // local alias for this snack instance
-	Source string // file path, URL, or registry ref
-	Export string // export to instantiate; empty means "same as alias, or the only export"
-	Params []*Field
+	Pos     Pos
+	Name    string // local alias for this snack instance
+	Source  string // file path, URL, or registry ref
+	Export  string // export to instantiate; empty means "same as alias, or the only export"
+	Params  []*Field
 	EndLine int // source line of the closing `end`, for the formatter
 }
 

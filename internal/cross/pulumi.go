@@ -115,4 +115,3 @@ func normalizePulumiInputs(pulumiType string, res *ImportedResource) {
 
 	_ = inputs // no provider-specific normalization yet
 }
-

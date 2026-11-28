@@ -41,10 +41,10 @@ func (v ListVal) valueType() string        { return "list" }
 func (v MapVal) valueType() string         { return "map" }
 func (v ResourceRefVal) valueType() string { return "resource" }
 
-func (v StringVal) String() string { return v.V }
-func (v NumberVal) String() string { return strconv.FormatFloat(v.V, 'f', -1, 64) }
-func (v BoolVal) String() string   { return strconv.FormatBool(v.V) }
-func (v NullVal) String() string   { return "null" }
+func (v StringVal) String() string      { return v.V }
+func (v NumberVal) String() string      { return strconv.FormatFloat(v.V, 'f', -1, 64) }
+func (v BoolVal) String() string        { return strconv.FormatBool(v.V) }
+func (v NullVal) String() string        { return "null" }
 func (v ResourceRefVal) String() string { return string(v.ID) }
 func (v ListVal) String() string {
 	parts := make([]string, len(v.V))

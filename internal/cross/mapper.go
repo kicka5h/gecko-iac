@@ -12,10 +12,10 @@ func MapPulumiType(pulumiType string) string { return pulumiTypeMap[pulumiType] 
 // Covers the FOSS provider ecosystem that Gecko targets.
 var terraformTypeMap = map[string]string{
 	// ── Proxmox (telmate/proxmox) ────────────────────────────────────────────────
-	"proxmox_vm_qemu":  "proxmox:vm",
-	"proxmox_lxc":      "proxmox:lxc",
-	"proxmox_storage":  "proxmox:storage",
-	"proxmox_network":  "proxmox:network",
+	"proxmox_vm_qemu": "proxmox:vm",
+	"proxmox_lxc":     "proxmox:lxc",
+	"proxmox_storage": "proxmox:storage",
+	"proxmox_network": "proxmox:network",
 
 	// ── Fly.io (fly-apps/terraform-provider-fly) ────────────────────────────────
 	"fly_app":     "fly:app",
@@ -56,7 +56,7 @@ var terraformTypeMap = map[string]string{
 // pulumiTypeMap maps Pulumi resource type strings to Gecko resource types.
 var pulumiTypeMap = map[string]string{
 	// ── OpenStack ────────────────────────────────────────────────────────────────
-	"openstack:compute/instance:Instance":     "openstack:instance",
+	"openstack:compute/instance:Instance":      "openstack:instance",
 	"openstack:networking/network:Network":     "openstack:network",
 	"openstack:networking/subnet:Subnet":       "openstack:subnet",
 	"openstack:networking/secGroup:SecGroup":   "openstack:security_group",

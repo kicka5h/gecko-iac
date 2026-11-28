@@ -126,11 +126,11 @@ type VMInfo struct {
 	Cores  int
 
 	// CPU & compute
-	Sockets  int
-	CPU      string // cpu type/model
-	Balloon  int
-	Numa     bool
-	Vcpus    int
+	Sockets int
+	CPU     string // cpu type/model
+	Balloon int
+	Numa    bool
+	Vcpus   int
 
 	// Boot & firmware
 	Boot    string
@@ -338,12 +338,12 @@ type HAGroupInfo struct {
 
 // HAResourceInfo holds a Proxmox HA resource.
 type HAResourceInfo struct {
-	SID          string // e.g. "vm:100", "ct:101"
-	Group        string
-	MaxRelocate  int
-	MaxRestart   int
-	State        string // started, stopped, disabled
-	Comment      string
+	SID         string // e.g. "vm:100", "ct:101"
+	Group       string
+	MaxRelocate int
+	MaxRestart  int
+	State       string // started, stopped, disabled
+	Comment     string
 }
 
 // ACMEAccountInfo holds a Proxmox ACME account.
@@ -383,10 +383,10 @@ type PVEACLInfo struct {
 
 // ClusterOptionsInfo holds Proxmox cluster-wide options.
 type ClusterOptionsInfo struct {
-	Keyboard        string
+	Keyboard         string
 	Language         string
-	EmailFrom       string
-	MigrationType   string
+	EmailFrom        string
+	MigrationType    string
 	MigrationNetwork string
 }
 
@@ -887,9 +887,21 @@ func (p *ProxmoxProvider) readVM(ctx context.Context, id core.ResourceID, extern
 		"cores":  info.Cores,
 	}
 	// Only set non-zero/non-empty fields to keep state clean.
-	setIfNonZero := func(k string, v int) { if v != 0 { inputs[k] = v } }
-	setIfTrue := func(k string, v bool) { if v { inputs[k] = v } }
-	setIfNonEmpty := func(k, v string) { if v != "" { inputs[k] = v } }
+	setIfNonZero := func(k string, v int) {
+		if v != 0 {
+			inputs[k] = v
+		}
+	}
+	setIfTrue := func(k string, v bool) {
+		if v {
+			inputs[k] = v
+		}
+	}
+	setIfNonEmpty := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
 
 	setIfNonZero("sockets", info.Sockets)
 	setIfNonEmpty("cpu", info.CPU)
@@ -1162,9 +1174,21 @@ func (p *ProxmoxProvider) readLXC(ctx context.Context, id core.ResourceID, exter
 		"memory":   info.Memory,
 		"cores":    info.Cores,
 	}
-	setIfNonZero := func(k string, v int) { if v != 0 { inputs[k] = v } }
-	setIfTrue := func(k string, v bool) { if v { inputs[k] = v } }
-	setIfNonEmpty := func(k, v string) { if v != "" { inputs[k] = v } }
+	setIfNonZero := func(k string, v int) {
+		if v != 0 {
+			inputs[k] = v
+		}
+	}
+	setIfTrue := func(k string, v bool) {
+		if v {
+			inputs[k] = v
+		}
+	}
+	setIfNonEmpty := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
 
 	setIfNonZero("swap", info.Swap)
 	setIfNonZero("cpuunits", info.CPUUnits)
@@ -1348,8 +1372,16 @@ func (p *ProxmoxProvider) readStorage(ctx context.Context, id core.ResourceID, e
 		"type":    info.Type,
 		"content": info.Content,
 	}
-	setIfTrue := func(k string, v bool) { if v { inputs[k] = v } }
-	setIfNonEmpty := func(k, v string) { if v != "" { inputs[k] = v } }
+	setIfTrue := func(k string, v bool) {
+		if v {
+			inputs[k] = v
+		}
+	}
+	setIfNonEmpty := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
 
 	setIfTrue("shared", info.Shared)
 	setIfTrue("disable", info.Disable)
@@ -1462,9 +1494,21 @@ func (p *ProxmoxProvider) readNetwork(ctx context.Context, id core.ResourceID, e
 		"comments":     cfg.Comments,
 		"autostart":    cfg.Autostart,
 	}
-	setIfNonZero := func(k string, v int) { if v != 0 { inputs[k] = v } }
-	setIfTrue := func(k string, v bool) { if v { inputs[k] = v } }
-	setIfNonEmpty := func(k, v string) { if v != "" { inputs[k] = v } }
+	setIfNonZero := func(k string, v int) {
+		if v != 0 {
+			inputs[k] = v
+		}
+	}
+	setIfTrue := func(k string, v bool) {
+		if v {
+			inputs[k] = v
+		}
+	}
+	setIfNonEmpty := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
 
 	setIfNonZero("vlan_id", cfg.VlanID)
 	setIfNonZero("mtu", cfg.MTU)
@@ -1633,7 +1677,11 @@ func (p *ProxmoxProvider) readFirewallRule(ctx context.Context, id core.Resource
 		"action": info.Action,
 		"enable": info.Enable,
 	}
-	setIfNonEmpty := func(k, v string) { if v != "" { inputs[k] = v } }
+	setIfNonEmpty := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
 	setIfNonEmpty("source", info.Source)
 	setIfNonEmpty("dest", info.Dest)
 	setIfNonEmpty("proto", info.Proto)
@@ -1894,7 +1942,11 @@ func (p *ProxmoxProvider) readBackupJob(ctx context.Context, resID core.Resource
 	}
 
 	inputs := core.Inputs{"enabled": info.Enabled}
-	setIfNonEmpty := func(k, v string) { if v != "" { inputs[k] = v } }
+	setIfNonEmpty := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
 	setIfNonEmpty("vmid", info.VMID)
 	setIfNonEmpty("storage", info.Storage)
 	setIfNonEmpty("mode", info.Mode)
@@ -1937,15 +1989,28 @@ func sdnZoneFromInputs(inputs core.Inputs) SDNZoneInfo {
 
 func sdnZoneToInputs(info *SDNZoneInfo) core.Inputs {
 	inputs := core.Inputs{"zone": info.Zone, "type": info.Type}
-	s := func(k, v string) { if v != "" { inputs[k] = v } }
-	s("bridge", info.Bridge); s("nodes", info.Nodes); s("dns", info.DNS); s("reversedns", info.ReverseDNS); s("dnszone", info.DNSZone); s("ipam", info.IPAM)
-	if info.MTU != 0 { inputs["mtu"] = info.MTU }
+	s := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
+	s("bridge", info.Bridge)
+	s("nodes", info.Nodes)
+	s("dns", info.DNS)
+	s("reversedns", info.ReverseDNS)
+	s("dnszone", info.DNSZone)
+	s("ipam", info.IPAM)
+	if info.MTU != 0 {
+		inputs["mtu"] = info.MTU
+	}
 	return inputs
 }
 
 func (p *ProxmoxProvider) createSDNZone(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
 	info := sdnZoneFromInputs(args.Inputs)
-	if info.Zone == "" { info.Zone = args.Name }
+	if info.Zone == "" {
+		info.Zone = args.Name
+	}
 	if err := p.api.CreateSDNZone(ctx, info); err != nil {
 		return nil, fmt.Errorf("proxmox: create sdn_zone %q: %w", info.Zone, err)
 	}
@@ -1954,14 +2019,20 @@ func (p *ProxmoxProvider) createSDNZone(ctx context.Context, args core.ResourceA
 
 func (p *ProxmoxProvider) readSDNZoneRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadSDNZone(ctx, externalID)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:sdn_zone", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: sdnZoneToInputs(info), Outputs: core.Outputs{"zone": info.Zone}, UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) updateSDNZoneRes(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
 	info := sdnZoneFromInputs(desired.Inputs)
-	if err := p.api.UpdateSDNZone(ctx, current.ExternalID, info); err != nil { return nil, err }
+	if err := p.api.UpdateSDNZone(ctx, current.ExternalID, info); err != nil {
+		return nil, err
+	}
 	return p.readSDNZoneRes(ctx, proxmoxResourceID(desired), current.ExternalID)
 }
 
@@ -1976,15 +2047,23 @@ func sdnVnetFromInputs(inputs core.Inputs) SDNVnetInfo {
 
 func sdnVnetToInputs(info *SDNVnetInfo) core.Inputs {
 	inputs := core.Inputs{"vnet": info.Vnet, "zone": info.Zone}
-	if info.Tag != 0 { inputs["tag"] = info.Tag }
-	if info.Alias != "" { inputs["alias"] = info.Alias }
-	if info.VlanAware { inputs["vlanaware"] = true }
+	if info.Tag != 0 {
+		inputs["tag"] = info.Tag
+	}
+	if info.Alias != "" {
+		inputs["alias"] = info.Alias
+	}
+	if info.VlanAware {
+		inputs["vlanaware"] = true
+	}
 	return inputs
 }
 
 func (p *ProxmoxProvider) createSDNVnet(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
 	info := sdnVnetFromInputs(args.Inputs)
-	if info.Vnet == "" { info.Vnet = args.Name }
+	if info.Vnet == "" {
+		info.Vnet = args.Name
+	}
 	if err := p.api.CreateSDNVnet(ctx, info); err != nil {
 		return nil, fmt.Errorf("proxmox: create sdn_vnet %q: %w", info.Vnet, err)
 	}
@@ -1993,14 +2072,20 @@ func (p *ProxmoxProvider) createSDNVnet(ctx context.Context, args core.ResourceA
 
 func (p *ProxmoxProvider) readSDNVnetRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadSDNVnet(ctx, externalID)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:sdn_vnet", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: sdnVnetToInputs(info), Outputs: core.Outputs{"vnet": info.Vnet}, UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) updateSDNVnetRes(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
 	info := sdnVnetFromInputs(desired.Inputs)
-	if err := p.api.UpdateSDNVnet(ctx, current.ExternalID, info); err != nil { return nil, err }
+	if err := p.api.UpdateSDNVnet(ctx, current.ExternalID, info); err != nil {
+		return nil, err
+	}
 	return p.readSDNVnetRes(ctx, proxmoxResourceID(desired), current.ExternalID)
 }
 
@@ -2020,24 +2105,40 @@ func (p *ProxmoxProvider) createSDNSubnet(ctx context.Context, args core.Resourc
 
 func (p *ProxmoxProvider) readSDNSubnetRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	parts := strings.SplitN(externalID, "/", 2)
-	if len(parts) != 2 { return nil, fmt.Errorf("proxmox: invalid sdn_subnet externalID %q", externalID) }
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("proxmox: invalid sdn_subnet externalID %q", externalID)
+	}
 	info, err := p.api.ReadSDNSubnet(ctx, parts[0], parts[1])
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	inputs := core.Inputs{"subnet": info.Subnet, "vnet": info.Vnet}
-	if info.Gateway != "" { inputs["gateway"] = info.Gateway }
-	if info.SNAT { inputs["snat"] = true }
-	if info.DNSZonePrefix != "" { inputs["dnszoneprefix"] = info.DNSZonePrefix }
+	if info.Gateway != "" {
+		inputs["gateway"] = info.Gateway
+	}
+	if info.SNAT {
+		inputs["snat"] = true
+	}
+	if info.DNSZonePrefix != "" {
+		inputs["dnszoneprefix"] = info.DNSZonePrefix
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:sdn_subnet", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: inputs, Outputs: core.Outputs{"subnet": info.Subnet, "vnet": info.Vnet}, UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) updateSDNSubnetRes(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
 	parts := strings.SplitN(current.ExternalID, "/", 2)
-	if len(parts) != 2 { return nil, fmt.Errorf("proxmox: invalid sdn_subnet externalID %q", current.ExternalID) }
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("proxmox: invalid sdn_subnet externalID %q", current.ExternalID)
+	}
 	gs := func(k string) string { v, _ := desired.Inputs[k].(string); return v }
 	gb := func(k string) bool { v, _ := desired.Inputs[k].(bool); return v }
 	info := SDNSubnetInfo{Subnet: gs("subnet"), Vnet: parts[0], Gateway: gs("gateway"), SNAT: gb("snat"), DNSZonePrefix: gs("dnszoneprefix")}
-	if err := p.api.UpdateSDNSubnet(ctx, parts[0], parts[1], info); err != nil { return nil, err }
+	if err := p.api.UpdateSDNSubnet(ctx, parts[0], parts[1], info); err != nil {
+		return nil, err
+	}
 	return p.readSDNSubnetRes(ctx, proxmoxResourceID(desired), current.ExternalID)
 }
 
@@ -2051,30 +2152,48 @@ func haGroupFromInputs(inputs core.Inputs) HAGroupInfo {
 
 func haGroupToInputs(info *HAGroupInfo) core.Inputs {
 	inputs := core.Inputs{"group": info.Group}
-	if info.Nodes != "" { inputs["nodes"] = info.Nodes }
-	if info.Restricted { inputs["restricted"] = true }
-	if info.NoFailback { inputs["nofailback"] = true }
-	if info.Comment != "" { inputs["comment"] = info.Comment }
+	if info.Nodes != "" {
+		inputs["nodes"] = info.Nodes
+	}
+	if info.Restricted {
+		inputs["restricted"] = true
+	}
+	if info.NoFailback {
+		inputs["nofailback"] = true
+	}
+	if info.Comment != "" {
+		inputs["comment"] = info.Comment
+	}
 	return inputs
 }
 
 func (p *ProxmoxProvider) createHAGroup(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
 	info := haGroupFromInputs(args.Inputs)
-	if info.Group == "" { info.Group = args.Name }
-	if err := p.api.CreateHAGroup(ctx, info); err != nil { return nil, fmt.Errorf("proxmox: create ha_group %q: %w", info.Group, err) }
+	if info.Group == "" {
+		info.Group = args.Name
+	}
+	if err := p.api.CreateHAGroup(ctx, info); err != nil {
+		return nil, fmt.Errorf("proxmox: create ha_group %q: %w", info.Group, err)
+	}
 	return &core.ResourceState{ID: proxmoxResourceID(args), Type: args.Type, Name: args.Name, Status: core.StatusRunning, Inputs: args.Inputs, Outputs: core.Outputs{"group": info.Group}, ExternalID: info.Group, ProviderID: "proxmox", CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) readHAGroupRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadHAGroup(ctx, externalID)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:ha_group", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: haGroupToInputs(info), Outputs: core.Outputs{"group": info.Group}, UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) updateHAGroupRes(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
 	info := haGroupFromInputs(desired.Inputs)
-	if err := p.api.UpdateHAGroup(ctx, current.ExternalID, info); err != nil { return nil, err }
+	if err := p.api.UpdateHAGroup(ctx, current.ExternalID, info); err != nil {
+		return nil, err
+	}
 	return p.readHAGroupRes(ctx, proxmoxResourceID(desired), current.ExternalID)
 }
 
@@ -2088,30 +2207,48 @@ func haResourceFromInputs(inputs core.Inputs) HAResourceInfo {
 
 func haResourceToInputs(info *HAResourceInfo) core.Inputs {
 	inputs := core.Inputs{"sid": info.SID}
-	if info.Group != "" { inputs["group"] = info.Group }
-	if info.MaxRelocate != 0 { inputs["max_relocate"] = info.MaxRelocate }
-	if info.MaxRestart != 0 { inputs["max_restart"] = info.MaxRestart }
-	if info.State != "" { inputs["state"] = info.State }
-	if info.Comment != "" { inputs["comment"] = info.Comment }
+	if info.Group != "" {
+		inputs["group"] = info.Group
+	}
+	if info.MaxRelocate != 0 {
+		inputs["max_relocate"] = info.MaxRelocate
+	}
+	if info.MaxRestart != 0 {
+		inputs["max_restart"] = info.MaxRestart
+	}
+	if info.State != "" {
+		inputs["state"] = info.State
+	}
+	if info.Comment != "" {
+		inputs["comment"] = info.Comment
+	}
 	return inputs
 }
 
 func (p *ProxmoxProvider) createHAResource(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
 	info := haResourceFromInputs(args.Inputs)
-	if err := p.api.CreateHAResource(ctx, info); err != nil { return nil, fmt.Errorf("proxmox: create ha_resource %q: %w", info.SID, err) }
+	if err := p.api.CreateHAResource(ctx, info); err != nil {
+		return nil, fmt.Errorf("proxmox: create ha_resource %q: %w", info.SID, err)
+	}
 	return &core.ResourceState{ID: proxmoxResourceID(args), Type: args.Type, Name: args.Name, Status: core.StatusRunning, Inputs: args.Inputs, Outputs: core.Outputs{"sid": info.SID}, ExternalID: info.SID, ProviderID: "proxmox", CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) readHAResourceRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadHAResource(ctx, externalID)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:ha_resource", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: haResourceToInputs(info), Outputs: core.Outputs{"sid": info.SID}, UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) updateHAResourceRes(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
 	info := haResourceFromInputs(desired.Inputs)
-	if err := p.api.UpdateHAResource(ctx, current.ExternalID, info); err != nil { return nil, err }
+	if err := p.api.UpdateHAResource(ctx, current.ExternalID, info); err != nil {
+		return nil, err
+	}
 	return p.readHAResourceRes(ctx, proxmoxResourceID(desired), current.ExternalID)
 }
 
@@ -2120,17 +2257,27 @@ func (p *ProxmoxProvider) updateHAResourceRes(ctx context.Context, current *core
 func (p *ProxmoxProvider) createACMEAccount(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
 	gs := func(k string) string { v, _ := args.Inputs[k].(string); return v }
 	info := ACMEAccountInfo{Name: getStringInputFallback(args.Inputs, "name", args.Name), Contact: gs("contact"), Directory: gs("directory")}
-	if err := p.api.CreateACMEAccount(ctx, info); err != nil { return nil, fmt.Errorf("proxmox: create acme_account %q: %w", info.Name, err) }
+	if err := p.api.CreateACMEAccount(ctx, info); err != nil {
+		return nil, fmt.Errorf("proxmox: create acme_account %q: %w", info.Name, err)
+	}
 	return &core.ResourceState{ID: proxmoxResourceID(args), Type: args.Type, Name: args.Name, Status: core.StatusRunning, Inputs: args.Inputs, Outputs: core.Outputs{"name": info.Name}, ExternalID: info.Name, ProviderID: "proxmox", CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) readACMEAccountRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadACMEAccount(ctx, externalID)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	inputs := core.Inputs{"name": info.Name}
-	if info.Contact != "" { inputs["contact"] = info.Contact }
-	if info.Directory != "" { inputs["directory"] = info.Directory }
+	if info.Contact != "" {
+		inputs["contact"] = info.Contact
+	}
+	if info.Directory != "" {
+		inputs["directory"] = info.Directory
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:acme_account", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: inputs, Outputs: core.Outputs{"name": info.Name}, UpdatedAt: time.Now()}, nil
 }
 
@@ -2145,28 +2292,46 @@ func pveUserFromInputs(inputs core.Inputs) PVEUserInfo {
 
 func pveUserToInputs(info *PVEUserInfo) core.Inputs {
 	inputs := core.Inputs{"userid": info.UserID, "enable": info.Enable}
-	s := func(k, v string) { if v != "" { inputs[k] = v } }
-	s("email", info.Email); s("firstname", info.FirstName); s("lastname", info.LastName); s("groups", info.Groups); s("comment", info.Comment)
-	if info.Expire != 0 { inputs["expire"] = info.Expire }
+	s := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
+	s("email", info.Email)
+	s("firstname", info.FirstName)
+	s("lastname", info.LastName)
+	s("groups", info.Groups)
+	s("comment", info.Comment)
+	if info.Expire != 0 {
+		inputs["expire"] = info.Expire
+	}
 	return inputs
 }
 
 func (p *ProxmoxProvider) createUser(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
 	info := pveUserFromInputs(args.Inputs)
-	if err := p.api.CreateUser(ctx, info); err != nil { return nil, fmt.Errorf("proxmox: create user %q: %w", info.UserID, err) }
+	if err := p.api.CreateUser(ctx, info); err != nil {
+		return nil, fmt.Errorf("proxmox: create user %q: %w", info.UserID, err)
+	}
 	return &core.ResourceState{ID: proxmoxResourceID(args), Type: args.Type, Name: args.Name, Status: core.StatusRunning, Inputs: args.Inputs, Outputs: core.Outputs{"userid": info.UserID}, ExternalID: info.UserID, ProviderID: "proxmox", CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) readUserRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadUser(ctx, externalID)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:user", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: pveUserToInputs(info), Outputs: core.Outputs{"userid": info.UserID}, UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) updateUserRes(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
 	info := pveUserFromInputs(desired.Inputs)
-	if err := p.api.UpdateUser(ctx, current.ExternalID, info); err != nil { return nil, err }
+	if err := p.api.UpdateUser(ctx, current.ExternalID, info); err != nil {
+		return nil, err
+	}
 	return p.readUserRes(ctx, proxmoxResourceID(desired), current.ExternalID)
 }
 
@@ -2175,23 +2340,33 @@ func (p *ProxmoxProvider) updateUserRes(ctx context.Context, current *core.Resou
 func (p *ProxmoxProvider) createRole(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
 	gs := func(k string) string { v, _ := args.Inputs[k].(string); return v }
 	info := PVERoleInfo{RoleID: getStringInputFallback(args.Inputs, "roleid", args.Name), Privs: gs("privs")}
-	if err := p.api.CreateRole(ctx, info); err != nil { return nil, fmt.Errorf("proxmox: create role %q: %w", info.RoleID, err) }
+	if err := p.api.CreateRole(ctx, info); err != nil {
+		return nil, fmt.Errorf("proxmox: create role %q: %w", info.RoleID, err)
+	}
 	return &core.ResourceState{ID: proxmoxResourceID(args), Type: args.Type, Name: args.Name, Status: core.StatusRunning, Inputs: args.Inputs, Outputs: core.Outputs{"roleid": info.RoleID}, ExternalID: info.RoleID, ProviderID: "proxmox", CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) readRoleRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadRole(ctx, externalID)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	inputs := core.Inputs{"roleid": info.RoleID}
-	if info.Privs != "" { inputs["privs"] = info.Privs }
+	if info.Privs != "" {
+		inputs["privs"] = info.Privs
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:role", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: inputs, Outputs: core.Outputs{"roleid": info.RoleID}, UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) updateRoleRes(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
 	gs := func(k string) string { v, _ := desired.Inputs[k].(string); return v }
 	info := PVERoleInfo{RoleID: current.ExternalID, Privs: gs("privs")}
-	if err := p.api.UpdateRole(ctx, current.ExternalID, info); err != nil { return nil, err }
+	if err := p.api.UpdateRole(ctx, current.ExternalID, info); err != nil {
+		return nil, err
+	}
 	return p.readRoleRes(ctx, proxmoxResourceID(desired), current.ExternalID)
 }
 
@@ -2201,19 +2376,33 @@ func (p *ProxmoxProvider) createACL(ctx context.Context, args core.ResourceArgs)
 	gs := func(k string) string { v, _ := args.Inputs[k].(string); return v }
 	gb := func(k string) bool { v, _ := args.Inputs[k].(bool); return v }
 	info := PVEACLInfo{Path: gs("path"), Roles: gs("roles"), Users: gs("users"), Groups: gs("groups"), Propagate: gb("propagate")}
-	if err := p.api.SetACL(ctx, info); err != nil { return nil, fmt.Errorf("proxmox: set acl on %q: %w", info.Path, err) }
+	if err := p.api.SetACL(ctx, info); err != nil {
+		return nil, fmt.Errorf("proxmox: set acl on %q: %w", info.Path, err)
+	}
 	return &core.ResourceState{ID: proxmoxResourceID(args), Type: args.Type, Name: args.Name, Status: core.StatusRunning, Inputs: args.Inputs, Outputs: core.Outputs{"path": info.Path}, ExternalID: info.Path, ProviderID: "proxmox", CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) readACLRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadACL(ctx, externalID)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	inputs := core.Inputs{"path": info.Path}
-	if info.Roles != "" { inputs["roles"] = info.Roles }
-	if info.Users != "" { inputs["users"] = info.Users }
-	if info.Groups != "" { inputs["groups"] = info.Groups }
-	if info.Propagate { inputs["propagate"] = true }
+	if info.Roles != "" {
+		inputs["roles"] = info.Roles
+	}
+	if info.Users != "" {
+		inputs["users"] = info.Users
+	}
+	if info.Groups != "" {
+		inputs["groups"] = info.Groups
+	}
+	if info.Propagate {
+		inputs["propagate"] = true
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:acl", ExternalID: externalID, ProviderID: "proxmox", Status: core.StatusRunning, Inputs: inputs, Outputs: core.Outputs{"path": info.Path}, UpdatedAt: time.Now()}, nil
 }
 
@@ -2226,26 +2415,42 @@ func clusterOptsFromInputs(inputs core.Inputs) ClusterOptionsInfo {
 
 func clusterOptsToInputs(info *ClusterOptionsInfo) core.Inputs {
 	inputs := core.Inputs{}
-	s := func(k, v string) { if v != "" { inputs[k] = v } }
-	s("keyboard", info.Keyboard); s("language", info.Language); s("email_from", info.EmailFrom); s("migration_type", info.MigrationType); s("migration_network", info.MigrationNetwork)
+	s := func(k, v string) {
+		if v != "" {
+			inputs[k] = v
+		}
+	}
+	s("keyboard", info.Keyboard)
+	s("language", info.Language)
+	s("email_from", info.EmailFrom)
+	s("migration_type", info.MigrationType)
+	s("migration_network", info.MigrationNetwork)
 	return inputs
 }
 
 func (p *ProxmoxProvider) createClusterOptions(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
 	opts := clusterOptsFromInputs(args.Inputs)
-	if err := p.api.UpdateClusterOptions(ctx, opts); err != nil { return nil, fmt.Errorf("proxmox: set cluster options: %w", err) }
+	if err := p.api.UpdateClusterOptions(ctx, opts); err != nil {
+		return nil, fmt.Errorf("proxmox: set cluster options: %w", err)
+	}
 	return &core.ResourceState{ID: proxmoxResourceID(args), Type: args.Type, Name: args.Name, Status: core.StatusRunning, Inputs: args.Inputs, Outputs: core.Outputs{}, ExternalID: "cluster", ProviderID: "proxmox", CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) readClusterOptionsRes(ctx context.Context, id core.ResourceID, externalID string) (*core.ResourceState, error) {
 	info, err := p.api.ReadClusterOptions(ctx)
-	if err != nil { return nil, err }
-	if info == nil { return nil, nil }
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, nil
+	}
 	return &core.ResourceState{ID: id, Type: "proxmox:cluster_options", ExternalID: "cluster", ProviderID: "proxmox", Status: core.StatusRunning, Inputs: clusterOptsToInputs(info), Outputs: core.Outputs{}, UpdatedAt: time.Now()}, nil
 }
 
 func (p *ProxmoxProvider) updateClusterOptionsRes(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
 	opts := clusterOptsFromInputs(desired.Inputs)
-	if err := p.api.UpdateClusterOptions(ctx, opts); err != nil { return nil, err }
+	if err := p.api.UpdateClusterOptions(ctx, opts); err != nil {
+		return nil, err
+	}
 	return p.readClusterOptionsRes(ctx, proxmoxResourceID(desired), "cluster")
 }

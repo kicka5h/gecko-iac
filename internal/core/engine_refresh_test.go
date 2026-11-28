@@ -12,9 +12,9 @@ type stubProvider struct {
 	read func(ctx context.Context, id ResourceID, externalID string) (*ResourceState, error)
 }
 
-func (s *stubProvider) Name() string                    { return s.name }
-func (s *stubProvider) Version() string                 { return "test" }
-func (s *stubProvider) SupportedTypes() []ResourceType  { return nil }
+func (s *stubProvider) Name() string                                            { return s.name }
+func (s *stubProvider) Version() string                                         { return "test" }
+func (s *stubProvider) SupportedTypes() []ResourceType                          { return nil }
 func (s *stubProvider) Configure(context.Context, map[string]interface{}) error { return nil }
 func (s *stubProvider) Validate(context.Context, ResourceArgs) error            { return nil }
 func (s *stubProvider) Create(context.Context, ResourceArgs) (*ResourceState, error) {

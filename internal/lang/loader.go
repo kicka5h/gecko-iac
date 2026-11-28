@@ -380,11 +380,11 @@ type CheckResult struct {
 
 // CheckStats counts declarations in the project
 type CheckStats struct {
-	Files     int
-	Spawns    int
-	Habitats  int
-	Marks     int
-	Signals   int
+	Files    int
+	Spawns   int
+	Habitats int
+	Marks    int
+	Signals  int
 }
 
 // Check parses and validates all .scute files without running side effects.

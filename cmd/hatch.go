@@ -343,7 +343,6 @@ func applyTemplate(template, name string, providers []string) {
 	fmt.Println()
 }
 
-
 func generateScuteStack(name string, providers []string, workspace, backend string) string {
 	var habitats strings.Builder
 	var spawns strings.Builder
