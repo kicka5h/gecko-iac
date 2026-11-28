@@ -235,9 +235,20 @@ jobs:
 
       - name: Start MinIO
         run: |
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=geckotest -e MINIO_ROOT_PASSWORD=geckotest-secret \
-            minio/minio server /data
+          # MinIO no longer publishes to Docker Hub; use a registry that
+          # still carries the image.
+          started=""
+          for image in quay.io/minio/minio:latest cgr.dev/chainguard/minio:latest; do
+            if docker run -d --name minio -p 9000:9000 \
+                -e MINIO_ROOT_USER=geckotest -e MINIO_ROOT_PASSWORD=geckotest-secret \
+                "$image" server /data; then
+              started="$image"
+              break
+            fi
+            docker rm -f minio >/dev/null 2>&1 || true
+          done
+          [ -n "$started" ] || { echo "no MinIO image could be started"; exit 1; }
+          echo "Using $started"
           for i in $(seq 1 60); do
             curl -sf http://127.0.0.1:9000/minio/health/live && exit 0
             sleep 1
