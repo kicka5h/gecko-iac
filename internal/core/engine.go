@@ -295,6 +295,7 @@ type Engine struct {
 	stack        *Stack
 	stateBackend StateBackend
 	secrets      SecretResolver
+	lockID       string // non-empty while this engine holds the state lock
 }
 
 // SetSecretResolver tells the engine how to turn secret("key") placeholders
@@ -305,6 +306,29 @@ func (e *Engine) SetSecretResolver(r SecretResolver) { e.secrets = r }
 // NewEngine creates a new execution engine for a stack
 func NewEngine(stack *Stack, backend StateBackend) *Engine {
 	return &Engine{stack: stack, stateBackend: backend}
+}
+
+// Lock takes the state lock for this stack and returns a function that
+// releases it. Hold it across a plan and the apply that follows so nothing
+// else can change state in between. Apply and Refresh take the lock
+// themselves when the caller has not.
+func (e *Engine) Lock(ctx context.Context) (release func(), err error) {
+	if e.lockID != "" {
+		return func() {}, nil // already held by this engine
+	}
+	id, err := e.stateBackend.Lock(ctx, e.stack.Name, e.stack.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	e.lockID = id
+	return func() {
+		if e.lockID == "" {
+			return
+		}
+		// Release with a fresh context: the caller's may already be canceled.
+		_ = e.stateBackend.Unlock(context.Background(), e.stack.Name, e.stack.Workspace, e.lockID)
+		e.lockID = ""
+	}, nil
 }
 
 // providerArgs returns the arguments to hand to a provider: references must
@@ -441,6 +465,12 @@ func (e *Engine) Apply(ctx context.Context, plan *PlanResult, onProgress func(Re
 		Workspace: e.stack.Workspace,
 	}
 
+	release, err := e.Lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	currentState, err := e.loadState(ctx)
 	if err != nil {
 		return nil, err
@@ -574,6 +604,12 @@ func (e *Engine) Refresh(ctx context.Context) (*RefreshResult, error) {
 		Workspace:   e.stack.Workspace,
 		RefreshedAt: time.Now(),
 	}
+
+	release, err := e.Lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	currentState, err := e.loadState(ctx)
 	if err != nil {

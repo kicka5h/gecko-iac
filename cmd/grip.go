@@ -87,6 +87,15 @@ func runGrip(args []string, flags map[string]string) error {
 	engine := core.NewEngine(loaded.Stack, stateBackend)
 	engine.SetSecretResolver(secretResolver)
 
+	// Hold the state lock from the plan through the apply so nothing else
+	// changes state in between.
+	unlock, err := engine.Lock(ctx)
+	if err != nil {
+		ui.Error(err.Error())
+		return err
+	}
+	defer unlock()
+
 	// 5. Compute or load plan
 	var plan *core.PlanResult
 	if planFile != "" {

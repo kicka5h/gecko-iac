@@ -33,6 +33,23 @@ Gecko stops with an error, rather than guessing, when:
   the same `path`);
 - the `store` block names a backend this version does not implement.
 
+### Locking
+
+Commands that change state (`grip`, `molt`, `burrow`, `crawl --refresh`) take
+a lock first, so two runs against the same workspace cannot interleave.
+`gecko grip` holds it from the plan through the apply. The lock is a file next
+to the state file (`<stack>.<workspace>.json.lock`) that records the process,
+host and command holding it.
+
+If the lock is taken, the command stops and says who holds it. A lock left by
+a process that no longer exists on the same machine is cleared automatically.
+Anything else, for example a lock from another machine on shared storage, has
+to be released by hand once you are sure that run is gone:
+
+```bash
+gecko clutch unlock --workspace dev
+```
+
 ### Upgrading from the shared location
 
 Earlier versions wrote every project's state to

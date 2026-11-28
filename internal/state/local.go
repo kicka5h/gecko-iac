@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/gecko-iac/gecko/internal/core"
@@ -18,8 +17,6 @@ import (
 // LocalBackend persists state to the local filesystem
 type LocalBackend struct {
 	baseDir string
-	mu      sync.Mutex
-	locks   map[string]string // key -> lockID
 }
 
 // NewLocalBackend creates a state backend rooted at baseDir. The directory is
@@ -28,10 +25,7 @@ func NewLocalBackend(baseDir string) (*LocalBackend, error) {
 	if baseDir == "" {
 		return nil, fmt.Errorf("state directory is empty")
 	}
-	return &LocalBackend{
-		baseDir: baseDir,
-		locks:   make(map[string]string),
-	}, nil
+	return &LocalBackend{baseDir: baseDir}, nil
 }
 
 func (b *LocalBackend) stateFile(stackName, workspace string) string {
@@ -45,10 +39,6 @@ func checkNames(stackName, workspace string) error {
 		return err
 	}
 	return ValidateName("workspace", workspace)
-}
-
-func (b *LocalBackend) lockKey(stackName, workspace string) string {
-	return stackName + "." + workspace
 }
 
 // Load reads state from disk
@@ -95,13 +85,41 @@ func (b *LocalBackend) Save(_ context.Context, stackName, workspace string, stat
 	if err := os.MkdirAll(b.baseDir, 0700); err != nil {
 		return fmt.Errorf("failed to create state dir %s: %w", b.baseDir, err)
 	}
-	path := b.stateFile(stackName, workspace)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	return writeAtomic(b.stateFile(stackName, workspace), data)
+}
+
+// writeAtomic replaces path with data so that a crash leaves either the old
+// file or the new one, never a partial write. The data is flushed to disk
+// before the rename makes it visible.
+func writeAtomic(path string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("failed to create temp state file: %w", err)
+	}
+	tmpName := tmp.Name()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		if err != nil {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err = tmp.Chmod(0600); err != nil {
+		return fmt.Errorf("failed to set permissions on temp state file: %w", err)
+	}
+	if _, err = tmp.Write(data); err != nil {
 		return fmt.Errorf("failed to write temp state file: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err = tmp.Sync(); err != nil {
+		return fmt.Errorf("failed to flush temp state file: %w", err)
+	}
+	closed = true
+	if err = tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close temp state file: %w", err)
+	}
+	if err = os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("failed to finalize state file: %w", err)
 	}
 	return nil
@@ -136,51 +154,6 @@ func (b *LocalBackend) List(_ context.Context) ([]string, error) {
 		}
 	}
 	return result, nil
-}
-
-// Lock acquires an advisory lock
-func (b *LocalBackend) Lock(_ context.Context, stackName, workspace string) (string, error) {
-	if err := checkNames(stackName, workspace); err != nil {
-		return "", err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	key := b.lockKey(stackName, workspace)
-	if existing, locked := b.locks[key]; locked {
-		return "", fmt.Errorf("state is locked (lockID=%s). Another gecko process may be running", existing)
-	}
-
-	lockID := fmt.Sprintf("gecko-%d", time.Now().UnixNano())
-	b.locks[key] = lockID
-
-	// Write lock file to disk for cross-process locking
-	_ = os.MkdirAll(b.baseDir, 0700)
-	lockPath := b.stateFile(stackName, workspace) + ".lock"
-	lockData := fmt.Sprintf(`{"lockID":%q,"acquired":%q}`, lockID, time.Now().Format(time.RFC3339))
-	_ = os.WriteFile(lockPath, []byte(lockData), 0600)
-
-	return lockID, nil
-}
-
-// Unlock releases an advisory lock
-func (b *LocalBackend) Unlock(_ context.Context, stackName, workspace, lockID string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	key := b.lockKey(stackName, workspace)
-	existing, ok := b.locks[key]
-	if !ok {
-		return nil
-	}
-	if existing != lockID {
-		return fmt.Errorf("cannot unlock: lockID mismatch")
-	}
-
-	delete(b.locks, key)
-	lockPath := b.stateFile(stackName, workspace) + ".lock"
-	_ = os.Remove(lockPath)
-	return nil
 }
 
 // GetResourceCount returns the number of managed resources
