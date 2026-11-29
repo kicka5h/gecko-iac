@@ -35,8 +35,73 @@ type restClient struct {
 	// Nil means the trimmed body is used.
 	errorMessage func(body []byte) string
 
+	timeout     time.Duration                                    // per request; 0 means defaultAPITimeout
 	maxAttempts int                                              // total tries; 0 means defaultAPIAttempts
 	sleep       func(ctx context.Context, d time.Duration) error // replaced in tests
+}
+
+// apiOptions are the resilience settings every provider habitat accepts.
+type apiOptions struct {
+	// Timeout bounds one request. Zero means defaultAPITimeout.
+	Timeout time.Duration
+	// Attempts is the total number of tries for a retryable failure. Zero
+	// means defaultAPIAttempts; one means never retry.
+	Attempts int
+}
+
+// parseAPIOptions reads timeout_seconds and max_retries from a habitat
+// block. Both are optional.
+func parseAPIOptions(provider string, config map[string]interface{}) (apiOptions, error) {
+	var opts apiOptions
+	if raw, ok := config["timeout_seconds"]; ok {
+		secs, isNumber := toFloat(raw)
+		if !isNumber || secs <= 0 {
+			return opts, fmt.Errorf("%s: timeout_seconds must be a positive number, got %v", provider, raw)
+		}
+		opts.Timeout = time.Duration(secs * float64(time.Second))
+	}
+	if raw, ok := config["max_retries"]; ok {
+		retries, isNumber := toFloat(raw)
+		if !isNumber || retries < 0 || retries != float64(int(retries)) || retries > 20 {
+			return opts, fmt.Errorf("%s: max_retries must be a whole number from 0 to 20, got %v", provider, raw)
+		}
+		opts.Attempts = int(retries) + 1
+	}
+	return opts, nil
+}
+
+func (o apiOptions) timeout() time.Duration {
+	if o.Timeout > 0 {
+		return o.Timeout
+	}
+	return defaultAPITimeout
+}
+
+func (o apiOptions) attempts() int {
+	if o.Attempts > 0 {
+		return o.Attempts
+	}
+	return defaultAPIAttempts
+}
+
+func toFloat(v interface{}) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+// configure applies habitat resilience settings to the client.
+func (c *restClient) configure(opts apiOptions) {
+	c.timeout = opts.Timeout
+	c.maxAttempts = opts.Attempts
 }
 
 const (
@@ -152,9 +217,12 @@ func (c *restClient) do(ctx context.Context, method, path string, query url.Valu
 	if client == nil {
 		client = &http.Client{}
 	}
-	if client.Timeout == 0 {
+	if c.timeout > 0 || client.Timeout == 0 {
 		withTimeout := *client
-		withTimeout.Timeout = defaultAPITimeout
+		withTimeout.Timeout = c.timeout
+		if withTimeout.Timeout == 0 {
+			withTimeout.Timeout = defaultAPITimeout
+		}
 		client = &withTimeout
 	}
 	attempts := c.maxAttempts
@@ -262,4 +330,57 @@ func newAPIHTTPClient(provider, caFile string, insecure bool) (*http.Client, err
 		transport.TLSClientConfig = tlsConfig
 	}
 	return &http.Client{Transport: transport, Timeout: defaultAPITimeout}, nil
+}
+
+// retryTransport adds the shared retry rules to an HTTP client that Gecko
+// does not drive request by request (a library's client). A request is
+// repeated under the same rules as restClient: a 429 always, and a transport
+// error or a 502, 503 or 504 only for methods that are safe to repeat.
+type retryTransport struct {
+	base     http.RoundTripper
+	attempts int                                              // total tries; 0 means defaultAPIAttempts
+	sleep    func(ctx context.Context, d time.Duration) error // nil means sleepContext
+}
+
+func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	attempts := t.attempts
+	if attempts <= 0 {
+		attempts = defaultAPIAttempts
+	}
+	sleep := t.sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+	// A request with a body can only be sent again if the body can be
+	// produced again.
+	replayable := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
+
+	for attempt := 0; ; attempt++ {
+		resp, err := t.base.RoundTrip(req)
+		last := attempt+1 >= attempts || !replayable || req.Context().Err() != nil
+		var retryAfter string
+		switch {
+		case err != nil:
+			if last || !retryable(req.Method, 0, true) {
+				return nil, err
+			}
+		case retryable(req.Method, resp.StatusCode, false) && !last:
+			retryAfter = resp.Header.Get("Retry-After")
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+			_ = resp.Body.Close()
+		default:
+			return resp, nil
+		}
+		if serr := sleep(req.Context(), retryDelay(attempt, retryAfter)); serr != nil {
+			return nil, serr
+		}
+		if req.GetBody != nil {
+			body, berr := req.GetBody()
+			if berr != nil {
+				return nil, berr
+			}
+			req = req.Clone(req.Context())
+			req.Body = body
+		}
+	}
 }

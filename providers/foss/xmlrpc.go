@@ -149,7 +149,18 @@ func xmlrpcCall(ctx context.Context, client *http.Client, endpoint, method strin
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, &xmlrpcHTTPError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	return xmlrpcDecode(body)
+}
+
+// xmlrpcHTTPError is an HTTP-level failure: the XML-RPC server, or a proxy
+// in front of it, answered with something other than 200.
+type xmlrpcHTTPError struct {
+	Status     int
+	RetryAfter string
+}
+
+func (e *xmlrpcHTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d %s", e.Status, http.StatusText(e.Status))
 }

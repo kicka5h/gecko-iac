@@ -78,6 +78,12 @@ jobs:
             exit 1
           }
 
+      - name: Coverage for providers
+        run: |
+          go test -coverprofile=providers.out ./providers/... > /dev/null
+          total=$(go tool cover -func=providers.out | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "Provider coverage: ${total}%"
+
       - name: Upload coverage
         uses: codecov/codecov-action@v4
         with:

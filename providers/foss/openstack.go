@@ -82,8 +82,9 @@ type OSVolumeInfo struct {
 
 // OpenStackProvider manages OpenStack resources via the OpenStack APIs.
 type OpenStackProvider struct {
-	settings openstackSettings
-	api      openstackAPI
+	settings  openstackSettings
+	configErr error
+	api       openstackAPI
 }
 
 // NewOpenStackProvider creates a new OpenStack provider with optional config.
@@ -116,6 +117,11 @@ func (p *OpenStackProvider) applyConfig(config map[string]interface{}) {
 	if v, ok := config["insecure"].(bool); ok {
 		s.Insecure = v
 	}
+	if opts, err := parseAPIOptions("openstack", config); err != nil {
+		p.configErr = err
+	} else if opts != (apiOptions{}) {
+		s.API = opts
+	}
 }
 
 func (p *OpenStackProvider) Name() string    { return "openstack" }
@@ -139,6 +145,9 @@ func (p *OpenStackProvider) Configure(ctx context.Context, config map[string]int
 func (p *OpenStackProvider) connect() error {
 	if p.api != nil {
 		return nil
+	}
+	if p.configErr != nil {
+		return p.configErr
 	}
 	api, err := newRealOpenStackAPI(p.settings)
 	if err != nil {
@@ -429,8 +438,7 @@ func (p *OpenStackProvider) readOSNetwork(ctx context.Context, id core.ResourceI
 }
 
 func (p *OpenStackProvider) updateOSNetwork(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
-	// OpenStack networks have limited update support; re-read after best-effort.
-	return p.readOSNetwork(ctx, openstackResourceID(desired), current.ExternalID)
+	return nil, errNotUpdatable("openstack", "a network")
 }
 
 func (p *OpenStackProvider) deleteOSNetwork(ctx context.Context, state *core.ResourceState) error {
@@ -498,7 +506,7 @@ func (p *OpenStackProvider) readSubnet(ctx context.Context, id core.ResourceID, 
 }
 
 func (p *OpenStackProvider) updateSubnet(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
-	return p.readSubnet(ctx, openstackResourceID(desired), current.ExternalID)
+	return nil, errNotUpdatable("openstack", "a subnet")
 }
 
 func (p *OpenStackProvider) deleteSubnet(ctx context.Context, state *core.ResourceState) error {
@@ -562,7 +570,7 @@ func (p *OpenStackProvider) readSecurityGroup(ctx context.Context, id core.Resou
 }
 
 func (p *OpenStackProvider) updateSecurityGroup(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
-	return p.readSecurityGroup(ctx, openstackResourceID(desired), current.ExternalID)
+	return nil, errNotUpdatable("openstack", "a security group")
 }
 
 func (p *OpenStackProvider) deleteSecurityGroup(ctx context.Context, state *core.ResourceState) error {
@@ -626,7 +634,7 @@ func (p *OpenStackProvider) readVolume(ctx context.Context, id core.ResourceID, 
 }
 
 func (p *OpenStackProvider) updateVolume(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
-	return p.readVolume(ctx, openstackResourceID(desired), current.ExternalID)
+	return nil, errNotUpdatable("openstack", "a volume")
 }
 
 func (p *OpenStackProvider) deleteVolume(ctx context.Context, state *core.ResourceState) error {
