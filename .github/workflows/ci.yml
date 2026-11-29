@@ -56,6 +56,11 @@ jobs:
           GECKO_TEST_OS_APP_CRED_SECRET: ${{ secrets.GECKO_TEST_OS_APP_CRED_SECRET }}
           GECKO_TEST_OS_FLAVOR: ${{ vars.GECKO_TEST_OS_FLAVOR }}
           GECKO_TEST_OS_IMAGE: ${{ vars.GECKO_TEST_OS_IMAGE }}
+          GECKO_TEST_ONE_ENDPOINT: ${{ vars.GECKO_TEST_ONE_ENDPOINT }}
+          GECKO_TEST_ONE_USERNAME: ${{ vars.GECKO_TEST_ONE_USERNAME }}
+          GECKO_TEST_ONE_PASSWORD: ${{ secrets.GECKO_TEST_ONE_PASSWORD }}
+          GECKO_TEST_ONE_BRIDGE: ${{ vars.GECKO_TEST_ONE_BRIDGE }}
+          GECKO_TEST_ONE_TEMPLATE_ID: ${{ vars.GECKO_TEST_ONE_TEMPLATE_ID }}
         run: go test -race -coverprofile=coverage.out ./...
 
       # Providers are measured separately (#66). Everything else must stay

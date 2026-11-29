@@ -3,7 +3,6 @@ package foss
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -14,9 +13,9 @@ import (
 // opennebulaAPI is the interface over all OpenNebula operations used by this provider.
 // The real implementation delegates to the OpenNebula XML-RPC API; a mock can be injected for tests.
 type opennebulaAPI interface {
-	CreateVM(ctx context.Context, template string, name string) (int, error)
+	CreateVM(ctx context.Context, spec OneVMSpec) (int, error)
 	GetVM(ctx context.Context, id int) (*OneVMInfo, error)
-	UpdateVM(ctx context.Context, id int, template string) error
+	UpdateVM(ctx context.Context, id int, change OneVMChange) error
 	DeleteVM(ctx context.Context, id int) error
 
 	CreateVNet(ctx context.Context, template string) (int, error)
@@ -41,6 +40,24 @@ type OneVMInfo struct {
 	Status string
 	CPU    int
 	Memory int
+	IP     string // address of the first network interface
+}
+
+// OneVMSpec describes a VM to create: either an instance of a registered
+// template (TemplateID >= 0, with Template merged over it) or a VM defined
+// entirely by Template.
+type OneVMSpec struct {
+	Name       string
+	TemplateID int
+	Template   string
+}
+
+// OneVMChange is what an update may alter on an existing VM. Empty fields
+// are left alone.
+type OneVMChange struct {
+	Name         string // new name
+	Capacity     string // CPU, VCPU and MEMORY as a template, for a resize
+	UserTemplate string // attributes merged into the user template
 }
 
 // OneVNetInfo holds the fields gecko cares about for an OpenNebula virtual network.
@@ -72,6 +89,8 @@ type OpenNebulaProvider struct {
 	endpoint string
 	username string
 	password string
+	caFile   string
+	insecure bool
 	api      opennebulaAPI
 }
 
@@ -80,18 +99,22 @@ func NewOpenNebulaProvider(config map[string]interface{}) *OpenNebulaProvider {
 	p := &OpenNebulaProvider{
 		endpoint: "http://localhost:2633/RPC2",
 	}
-	if config != nil {
-		if v, ok := config["endpoint"].(string); ok && v != "" {
-			p.endpoint = v
-		}
-		if v, ok := config["username"].(string); ok && v != "" {
-			p.username = v
-		}
-		if v, ok := config["password"].(string); ok && v != "" {
-			p.password = v
+	p.applyConfig(config)
+	return p
+}
+
+// applyConfig reads the habitat block.
+func (p *OpenNebulaProvider) applyConfig(config map[string]interface{}) {
+	for key, dst := range map[string]*string{
+		"endpoint": &p.endpoint, "username": &p.username, "password": &p.password, "ca_file": &p.caFile,
+	} {
+		if v, ok := config[key].(string); ok && v != "" {
+			*dst = v
 		}
 	}
-	return p
+	if v, ok := config["insecure"].(bool); ok {
+		p.insecure = v
+	}
 }
 
 func (p *OpenNebulaProvider) Name() string    { return "opennebula" }
@@ -107,17 +130,7 @@ func (p *OpenNebulaProvider) SupportedTypes() []core.ResourceType {
 
 // Configure stores config; the API client is built lazily on first use.
 func (p *OpenNebulaProvider) Configure(ctx context.Context, config map[string]interface{}) error {
-	if config != nil {
-		if v, ok := config["endpoint"].(string); ok && v != "" {
-			p.endpoint = v
-		}
-		if v, ok := config["username"].(string); ok && v != "" {
-			p.username = v
-		}
-		if v, ok := config["password"].(string); ok && v != "" {
-			p.password = v
-		}
-	}
+	p.applyConfig(config)
 	return nil
 }
 
@@ -125,12 +138,14 @@ func (p *OpenNebulaProvider) connect() error {
 	if p.api != nil {
 		return nil
 	}
-	p.api = &realOpenNebulaAPI{
-		client:   &http.Client{},
-		endpoint: p.endpoint,
-		username: p.username,
-		password: p.password,
+	if p.username == "" || p.password == "" {
+		return fmt.Errorf("opennebula: username and password are required in the habitat block")
 	}
+	client, err := newAPIHTTPClient("opennebula", p.caFile, p.insecure)
+	if err != nil {
+		return err
+	}
+	p.api = newRealOpenNebulaAPI(client, p.endpoint, p.username, p.password)
 	return nil
 }
 
@@ -245,23 +260,23 @@ func (p *OpenNebulaProvider) Diff(ctx context.Context, current *core.ResourceSta
 	var changes []core.FieldChange
 	switch desired.Type {
 	case "opennebula:vm":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("cpu", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("memory", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("template", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("cpu", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("memory", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("template", current.Inputs, desired.Inputs)...)
 	case "opennebula:vnet":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("bridge", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("template", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("bridge", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("template", current.Inputs, desired.Inputs)...)
 	case "opennebula:image":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("type", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("size", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("datastore_id", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("type", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("size", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("datastore_id", current.Inputs, desired.Inputs)...)
 	case "opennebula:template":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("description", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("template", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("description", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("template", current.Inputs, desired.Inputs)...)
 	}
 
 	kind := core.ChangeNoOp
@@ -274,10 +289,21 @@ func (p *OpenNebulaProvider) Diff(ctx context.Context, current *core.ResourceSta
 // ── VM CRUD ───────────────────────────────────────────────────────────────────
 
 func (p *OpenNebulaProvider) createVM(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
-	template := getStringInputFallback(args.Inputs, "template", "")
 	vmName := getStringInputFallback(args.Inputs, "name", args.Name)
+	spec := OneVMSpec{Name: vmName, TemplateID: -1}
+	if v, ok := toInt(args.Inputs["template_id"]); ok {
+		// The template supplies the definition; cpu, memory and the raw
+		// template override it. The name is passed separately.
+		spec.TemplateID = v
+		spec.Template = oneTemplate(args.Inputs, "", "cpu", "vcpu", "memory")
+	} else {
+		spec.Template = oneTemplate(args.Inputs, vmName, "cpu", "vcpu", "memory")
+		if _, hasCPU := args.Inputs["cpu"]; !hasCPU && getStringInputFallback(args.Inputs, "template", "") == "" {
+			spec.Template = ""
+		}
+	}
 
-	id, err := p.api.CreateVM(ctx, template, vmName)
+	id, err := p.api.CreateVM(ctx, spec)
 	if err != nil {
 		return nil, fmt.Errorf("opennebula: create vm %q: %w", args.Name, err)
 	}
@@ -326,7 +352,7 @@ func (p *OpenNebulaProvider) readVM(ctx context.Context, rid core.ResourceID, ex
 			"cpu":    info.CPU,
 			"memory": info.Memory,
 		},
-		Outputs:   core.Outputs{"id": info.ID},
+		Outputs:   core.Outputs{"id": info.ID, "ip": info.IP},
 		UpdatedAt: time.Now(),
 	}, nil
 }
@@ -337,8 +363,21 @@ func (p *OpenNebulaProvider) updateVM(ctx context.Context, current *core.Resourc
 		return nil, fmt.Errorf("opennebula: invalid vm externalID %q: %w", current.ExternalID, err)
 	}
 
-	template := getStringInputFallback(desired.Inputs, "template", "")
-	if err := p.api.UpdateVM(ctx, vmid, template); err != nil {
+	// Only what differs is sent: a rename, a resize, or user attributes.
+	var change OneVMChange
+	differs := func(field string) bool { return len(compareDeclared(field, current.Inputs, desired.Inputs)) > 0 }
+	if differs("name") {
+		change.Name = getStringInputFallback(desired.Inputs, "name", desired.Name)
+	}
+	if differs("cpu") || differs("vcpu") || differs("memory") {
+		change.Capacity = oneTemplate(core.Inputs{
+			"cpu": desired.Inputs["cpu"], "vcpu": desired.Inputs["vcpu"], "memory": desired.Inputs["memory"],
+		}, "", "cpu", "vcpu", "memory")
+	}
+	if differs("template") {
+		change.UserTemplate = getStringInputFallback(desired.Inputs, "template", "")
+	}
+	if err := p.api.UpdateVM(ctx, vmid, change); err != nil {
 		return nil, fmt.Errorf("opennebula: update vm %q: %w", desired.Name, err)
 	}
 
@@ -365,7 +404,18 @@ func (p *OpenNebulaProvider) deleteVM(ctx context.Context, state *core.ResourceS
 // ── VNet CRUD ─────────────────────────────────────────────────────────────────
 
 func (p *OpenNebulaProvider) createVNet(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
-	template := getStringInputFallback(args.Inputs, "template", "")
+	inputs := core.Inputs{}
+	for k, v := range args.Inputs {
+		inputs[k] = v
+	}
+	// OpenNebula requires a network driver; a Linux bridge is the default.
+	if _, ok := inputs["vn_mad"]; !ok {
+		inputs["vn_mad"] = "bridge"
+	}
+	template := oneTemplate(inputs, getStringInputFallback(args.Inputs, "name", args.Name), "bridge", "vn_mad", "phydev", "vlan_id")
+	if ar := oneAddressRange(args.Inputs); ar != "" {
+		template += ar
+	}
 
 	id, err := p.api.CreateVNet(ctx, template)
 	if err != nil {
@@ -439,8 +489,14 @@ func (p *OpenNebulaProvider) deleteVNet(ctx context.Context, state *core.Resourc
 // ── Image CRUD ────────────────────────────────────────────────────────────────
 
 func (p *OpenNebulaProvider) createImage(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
-	template := getStringInputFallback(args.Inputs, "template", "")
-	datastoreID, _ := toInt(args.Inputs["datastore_id"])
+	template := oneTemplate(args.Inputs, getStringInputFallback(args.Inputs, "name", args.Name),
+		"type", "path", "size", "description", "persistent", "dev_prefix", "format")
+	// Datastore 1 is the image datastore of a default installation;
+	// datastore 0 is the system datastore, which cannot hold images.
+	datastoreID, ok := toInt(args.Inputs["datastore_id"])
+	if !ok {
+		datastoreID = 1
+	}
 
 	id, err := p.api.CreateImage(ctx, template, datastoreID)
 	if err != nil {
@@ -515,7 +571,8 @@ func (p *OpenNebulaProvider) deleteImage(ctx context.Context, state *core.Resour
 // ── Template CRUD ─────────────────────────────────────────────────────────────
 
 func (p *OpenNebulaProvider) createTemplate(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
-	template := getStringInputFallback(args.Inputs, "template", "")
+	template := oneTemplate(args.Inputs, getStringInputFallback(args.Inputs, "name", args.Name),
+		"description", "cpu", "vcpu", "memory")
 
 	id, err := p.api.CreateTemplate(ctx, template)
 	if err != nil {
@@ -586,63 +643,50 @@ func (p *OpenNebulaProvider) deleteTemplate(ctx context.Context, state *core.Res
 	return p.api.DeleteTemplate(ctx, templateID)
 }
 
-// ── Real API implementation (stub) ────────────────────────────────────────────
+// ── Template text ─────────────────────────────────────────────────────────────
 
-type realOpenNebulaAPI struct {
-	client   *http.Client
-	endpoint string
-	username string
-	password string
+// oneTemplate renders declared inputs as an OpenNebula template
+// (ATTRIBUTE="value" lines). name, when not empty, becomes NAME. Only the
+// listed fields are taken from the inputs; the raw `template` input is
+// appended last so it can add anything Gecko has no field for.
+func oneTemplate(inputs core.Inputs, name string, fields ...string) string {
+	var b strings.Builder
+	write := func(attr string, v interface{}) {
+		text := fmt.Sprint(v)
+		text = strings.ReplaceAll(text, `\`, `\\`)
+		text = strings.ReplaceAll(text, `"`, `\"`)
+		fmt.Fprintf(&b, "%s=\"%s\"\n", attr, text)
+	}
+	if name != "" {
+		write("NAME", name)
+	}
+	for _, field := range fields {
+		v, ok := inputs[field]
+		if !ok || v == nil {
+			continue
+		}
+		if yes, isBool := v.(bool); isBool {
+			if yes {
+				v = "YES"
+			} else {
+				v = "NO"
+			}
+		}
+		write(strings.ToUpper(field), v)
+	}
+	if raw, ok := inputs["template"].(string); ok && strings.TrimSpace(raw) != "" {
+		b.WriteString(strings.TrimSpace(raw))
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
-func (r *realOpenNebulaAPI) CreateVM(ctx context.Context, template string, name string) (int, error) {
-	return 0, fmt.Errorf("opennebula: CreateVM not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) GetVM(ctx context.Context, id int) (*OneVMInfo, error) {
-	return nil, fmt.Errorf("opennebula: GetVM not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) UpdateVM(ctx context.Context, id int, template string) error {
-	return fmt.Errorf("opennebula: UpdateVM not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) DeleteVM(ctx context.Context, id int) error {
-	return fmt.Errorf("opennebula: DeleteVM not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) CreateVNet(ctx context.Context, template string) (int, error) {
-	return 0, fmt.Errorf("opennebula: CreateVNet not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) GetVNet(ctx context.Context, id int) (*OneVNetInfo, error) {
-	return nil, fmt.Errorf("opennebula: GetVNet not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) DeleteVNet(ctx context.Context, id int) error {
-	return fmt.Errorf("opennebula: DeleteVNet not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) CreateImage(ctx context.Context, template string, datastoreID int) (int, error) {
-	return 0, fmt.Errorf("opennebula: CreateImage not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) GetImage(ctx context.Context, id int) (*OneImageInfo, error) {
-	return nil, fmt.Errorf("opennebula: GetImage not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) DeleteImage(ctx context.Context, id int) error {
-	return fmt.Errorf("opennebula: DeleteImage not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) CreateTemplate(ctx context.Context, template string) (int, error) {
-	return 0, fmt.Errorf("opennebula: CreateTemplate not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) GetTemplate(ctx context.Context, id int) (*OneTemplateInfo, error) {
-	return nil, fmt.Errorf("opennebula: GetTemplate not yet implemented")
-}
-
-func (r *realOpenNebulaAPI) DeleteTemplate(ctx context.Context, id int) error {
-	return fmt.Errorf("opennebula: DeleteTemplate not yet implemented")
+// oneAddressRange renders an IPv4 address range from ip_start and ip_size.
+func oneAddressRange(inputs core.Inputs) string {
+	start, _ := inputs["ip_start"].(string)
+	size, ok := toInt(inputs["ip_size"])
+	if start == "" || !ok {
+		return ""
+	}
+	return fmt.Sprintf("AR=[TYPE=\"IP4\",IP=\"%s\",SIZE=\"%d\"]\n", start, size)
 }

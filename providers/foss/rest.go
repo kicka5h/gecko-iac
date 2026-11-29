@@ -3,6 +3,8 @@ package foss
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -236,4 +239,27 @@ func (c *restClient) do(ctx context.Context, method, path string, query url.Valu
 		return lastErr
 	}
 	return lastErr
+}
+
+// newAPIHTTPClient returns an HTTP client for a provider API. caFile trusts
+// a private certificate authority, which on-premises installations usually
+// have. insecure turns certificate checking off and is only for a lab.
+func newAPIHTTPClient(provider, caFile string, insecure bool) (*http.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if caFile != "" || insecure {
+		tlsConfig := &tls.Config{InsecureSkipVerify: insecure} //nolint:gosec // explicit lab-only opt-in
+		if caFile != "" {
+			pem, err := os.ReadFile(caFile)
+			if err != nil {
+				return nil, fmt.Errorf("%s: cannot read ca_file %s: %w", provider, caFile, err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("%s: ca_file %s contains no certificates", provider, caFile)
+			}
+			tlsConfig.RootCAs = pool
+		}
+		transport.TLSClientConfig = tlsConfig
+	}
+	return &http.Client{Transport: transport, Timeout: defaultAPITimeout}, nil
 }

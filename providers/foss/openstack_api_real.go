@@ -3,8 +3,6 @@ package foss
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -59,25 +56,15 @@ type realOpenStackAPI struct {
 }
 
 func newRealOpenStackAPI(settings openstackSettings) (*realOpenStackAPI, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if settings.CAFile != "" || settings.Insecure {
-		tlsConfig := &tls.Config{InsecureSkipVerify: settings.Insecure} //nolint:gosec // explicit lab-only opt-in
-		if settings.CAFile != "" {
-			pem, err := os.ReadFile(settings.CAFile)
-			if err != nil {
-				return nil, fmt.Errorf("openstack: cannot read ca_file %s: %w", settings.CAFile, err)
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(pem) {
-				return nil, fmt.Errorf("openstack: ca_file %s contains no certificates", settings.CAFile)
-			}
-			tlsConfig.RootCAs = pool
-		}
-		transport.TLSClientConfig = tlsConfig
+	client, err := newAPIHTTPClient("openstack", settings.CAFile, settings.Insecure)
+	if err != nil {
+		return nil, err
 	}
+	// Each call sets its own deadline through the shared REST client.
+	client.Timeout = 0
 	return &realOpenStackAPI{
 		settings:     settings,
-		client:       &http.Client{Transport: transport},
+		client:       client,
 		pollInterval: 3 * time.Second,
 		pollTimeout:  10 * time.Minute,
 		sleep:        sleepContext,
