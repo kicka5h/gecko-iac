@@ -78,11 +78,17 @@ jobs:
             exit 1
           }
 
-      - name: Coverage for providers
+      - name: Coverage floor for providers
+        env:
+          FLOOR: "54.0"
         run: |
           go test -coverprofile=providers.out ./providers/... > /dev/null
           total=$(go tool cover -func=providers.out | awk '/^total:/ {sub("%","",$3); print $3}')
-          echo "Provider coverage: ${total}%"
+          echo "Provider coverage: ${total}% (floor: ${FLOOR}%)"
+          awk -v t="$total" -v f="$FLOOR" 'BEGIN { exit (t + 0 < f + 0) ? 1 : 0 }' || {
+            echo "::error::Provider coverage ${total}% is below the floor of ${FLOOR}%"
+            exit 1
+          }
 
       - name: Upload coverage
         uses: codecov/codecov-action@v4
