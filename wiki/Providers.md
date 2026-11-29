@@ -28,7 +28,7 @@ end
 
 habitat "fly"
   org:   "personal"
-  token: env("FLY_API_TOKEN")
+  api_token: env("FLY_API_TOKEN")
 end
 ```
 

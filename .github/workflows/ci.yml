@@ -36,7 +36,12 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # The provider live tests run only when their repository secret is
+      # set; without it they skip.
       - name: Test
+        env:
+          GECKO_TEST_FLY_TOKEN: ${{ secrets.GECKO_TEST_FLY_TOKEN }}
+          GECKO_TEST_FLY_ORG: ${{ vars.GECKO_TEST_FLY_ORG }}
         run: go test -race -coverprofile=coverage.out ./...
 
       # Providers are measured separately (#66). Everything else must stay
