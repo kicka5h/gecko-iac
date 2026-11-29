@@ -83,18 +83,24 @@ func NewFlyProvider(config map[string]interface{}) *FlyProvider {
 		org:    "personal",
 		region: "iad",
 	}
-	if config != nil {
-		if v, ok := config["api_token"].(string); ok && v != "" {
+	p.applyConfig(config)
+	return p
+}
+
+// applyConfig reads the habitat block. The credential may be written as
+// api_token or token.
+func (p *FlyProvider) applyConfig(config map[string]interface{}) {
+	for _, key := range []string{"token", "api_token"} {
+		if v, ok := config[key].(string); ok && v != "" {
 			p.apiToken = v
 		}
-		if v, ok := config["org"].(string); ok && v != "" {
-			p.org = v
-		}
-		if v, ok := config["region"].(string); ok && v != "" {
-			p.region = v
-		}
 	}
-	return p
+	if v, ok := config["org"].(string); ok && v != "" {
+		p.org = v
+	}
+	if v, ok := config["region"].(string); ok && v != "" {
+		p.region = v
+	}
 }
 
 func (p *FlyProvider) Name() string    { return "fly" }
@@ -110,17 +116,7 @@ func (p *FlyProvider) SupportedTypes() []core.ResourceType {
 
 // Configure stores config; the API client is built lazily on first use.
 func (p *FlyProvider) Configure(ctx context.Context, config map[string]interface{}) error {
-	if config != nil {
-		if v, ok := config["api_token"].(string); ok && v != "" {
-			p.apiToken = v
-		}
-		if v, ok := config["org"].(string); ok && v != "" {
-			p.org = v
-		}
-		if v, ok := config["region"].(string); ok && v != "" {
-			p.region = v
-		}
-	}
+	p.applyConfig(config)
 	return nil
 }
 
@@ -129,7 +125,7 @@ func (p *FlyProvider) connect() error {
 		return nil
 	}
 	if p.apiToken == "" {
-		return fmt.Errorf("fly: api_token is required")
+		return fmt.Errorf("fly: api_token is required in the habitat block")
 	}
 	httpClient := &http.Client{}
 	p.api = newRealFlyAPI(httpClient, "https://api.machines.dev/v1", p.apiToken)
@@ -365,7 +361,7 @@ func (p *FlyProvider) createMachine(ctx context.Context, args core.ResourceArgs)
 		Status:     core.StatusRunning,
 		Inputs:     args.Inputs,
 		Outputs:    core.Outputs{"machine_id": info.ID, "name": info.Name, "region": info.Region},
-		ExternalID: info.ID,
+		ExternalID: appName + "/" + info.ID,
 		ProviderID: "fly",
 		CreatedAt:  time.Now(),
 		UpdatedAt:  time.Now(),
