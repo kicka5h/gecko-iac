@@ -24,6 +24,25 @@ func compareField(field string, current, desired core.Inputs) []core.FieldChange
 	return nil
 }
 
+// compareDeclared reports a change only for a field the configuration
+// declares. A field the user left out is not managed by Gecko: the provider
+// chose its value (an assigned address range, a default size), and reading
+// that value back from the API must not be planned as "remove this field".
+func compareDeclared(field string, current, desired core.Inputs) []core.FieldChange {
+	dv, declared := desired[field]
+	if !declared {
+		return nil
+	}
+	cv, known := current[field]
+	if !known {
+		return []core.FieldChange{{Field: field, Kind: core.ChangeAdd, NewValue: dv}}
+	}
+	if fmt.Sprintf("%v", cv) != fmt.Sprintf("%v", dv) {
+		return []core.FieldChange{{Field: field, Kind: core.ChangeUpdate, OldValue: cv, NewValue: dv}}
+	}
+	return nil
+}
+
 // toInt converts an interface{} value to an int, handling common numeric types.
 func toInt(v interface{}) (int, bool) {
 	switch n := v.(type) {

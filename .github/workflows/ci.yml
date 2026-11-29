@@ -42,6 +42,10 @@ jobs:
         env:
           GECKO_TEST_FLY_TOKEN: ${{ secrets.GECKO_TEST_FLY_TOKEN }}
           GECKO_TEST_FLY_ORG: ${{ vars.GECKO_TEST_FLY_ORG }}
+          GECKO_TEST_UBICLOUD_TOKEN: ${{ secrets.GECKO_TEST_UBICLOUD_TOKEN }}
+          GECKO_TEST_UBICLOUD_PROJECT: ${{ vars.GECKO_TEST_UBICLOUD_PROJECT }}
+          GECKO_TEST_UBICLOUD_LOCATION: ${{ vars.GECKO_TEST_UBICLOUD_LOCATION }}
+          GECKO_TEST_UBICLOUD_PUBLIC_KEY: ${{ vars.GECKO_TEST_UBICLOUD_PUBLIC_KEY }}
         run: go test -race -coverprofile=coverage.out ./...
 
       # Providers are measured separately (#66). Everything else must stay

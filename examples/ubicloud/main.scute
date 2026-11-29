@@ -8,6 +8,7 @@ end
 habitat "ubicloud"
   api_token:  env("UBICLOUD_API_TOKEN")
   project_id: env("UBICLOUD_PROJECT_ID")
+  location:   "eu-central-h1"
 end
 
 spawn "ubicloud:firewall" as "web-fw"
@@ -16,15 +17,14 @@ spawn "ubicloud:firewall" as "web-fw"
 end
 
 spawn "ubicloud:subnet" as "app-net"
-  name:     "app-subnet"
-  location: "us-east"
+  name: "app-subnet"
 end
 
 spawn "ubicloud:vm" as "web-01"
-  needs:    @web-fw, @app-net
-  name:     "web-01"
-  size:     "standard-2"
-  location: "us-east"
+  needs:      @web-fw, @app-net
+  name:       "web-01"
+  size:       "standard-2"
+  public_key: env("UBICLOUD_SSH_PUBLIC_KEY")
 end
 
 signal "vm_ip"

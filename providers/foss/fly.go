@@ -243,23 +243,23 @@ func (p *FlyProvider) Diff(ctx context.Context, current *core.ResourceState, des
 	var changes []core.FieldChange
 	switch desired.Type {
 	case "fly:app":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("org", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("org", current.Inputs, desired.Inputs)...)
 	case "fly:machine":
-		changes = append(changes, compareField("app", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("image", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("region", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("cpus", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("memory", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("app", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("image", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("region", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("cpus", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("memory", current.Inputs, desired.Inputs)...)
 	case "fly:volume":
-		changes = append(changes, compareField("app", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("region", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("size_gb", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("app", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("region", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("size_gb", current.Inputs, desired.Inputs)...)
 	case "fly:secret":
-		changes = append(changes, compareField("app", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("key", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("value", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("app", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("key", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("value", current.Inputs, desired.Inputs)...)
 	}
 
 	kind := core.ChangeNoOp
