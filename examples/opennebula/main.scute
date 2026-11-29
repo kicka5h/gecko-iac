@@ -12,15 +12,16 @@ habitat "opennebula"
 end
 
 spawn "opennebula:vnet" as "private-net"
-  name:   "private-network"
-  bridge: "br0"
+  name:     "private-network"
+  bridge:   "br0"
+  ip_start: "10.0.0.10"
+  ip_size:  50
 end
 
 spawn "opennebula:image" as "ubuntu"
   name: "ubuntu-22.04"
   type: "OS"
   path: "/var/lib/one/images/ubuntu-22.04.qcow2"
-  size: 10240
 end
 
 spawn "opennebula:template" as "web-tmpl"
@@ -32,10 +33,9 @@ spawn "opennebula:template" as "web-tmpl"
 end
 
 spawn "opennebula:vm" as "web-01"
-  needs:  @web-tmpl, @private-net
-  name:   "web-01"
-  cpu:    2
-  memory: 2048
+  needs:       @web-tmpl, @private-net
+  name:        "web-01"
+  template_id: @web-tmpl.id
 end
 
 signal "vm_id"
