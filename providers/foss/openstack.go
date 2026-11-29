@@ -38,81 +38,84 @@ type openstackAPI interface {
 
 // ServerInfo holds the fields gecko cares about for an OpenStack server.
 type ServerInfo struct {
-	ID        string
-	Name      string
-	Status    string
-	FlavorID  string
-	ImageID   string
-	NetworkID string
+	ID           string
+	Name         string
+	Status       string
+	FlavorID     string
+	ImageID      string
+	NetworkID    string
+	IPv4         string // first fixed IPv4 address
+	FloatingIPv4 string
 }
 
 // OSNetworkInfo holds the fields gecko cares about for an OpenStack network.
 type OSNetworkInfo struct {
-	ID     string
-	Name   string
-	Status string
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 // SubnetInfo holds the fields gecko cares about for an OpenStack subnet.
 type SubnetInfo struct {
-	ID        string
-	Name      string
-	CIDR      string
-	NetworkID string
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CIDR      string `json:"cidr"`
+	NetworkID string `json:"network_id"`
 }
 
 // SecurityGroupInfo holds the fields gecko cares about for an OpenStack security group.
 type SecurityGroupInfo struct {
-	ID          string
-	Name        string
-	Description string
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 // OSVolumeInfo holds the fields gecko cares about for an OpenStack volume.
 type OSVolumeInfo struct {
-	ID     string
-	Name   string
-	Size   int
-	Status string
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Size   int    `json:"size"`
+	Status string `json:"status"`
 }
 
 // ── OpenStackProvider ─────────────────────────────────────────────────────────
 
 // OpenStackProvider manages OpenStack resources via the OpenStack APIs.
 type OpenStackProvider struct {
-	authURL    string
-	username   string
-	password   string
-	tenantName string
-	region     string
-	domainName string
-	api        openstackAPI
+	settings openstackSettings
+	api      openstackAPI
 }
 
 // NewOpenStackProvider creates a new OpenStack provider with optional config.
 func NewOpenStackProvider(config map[string]interface{}) *OpenStackProvider {
 	p := &OpenStackProvider{}
-	if config != nil {
-		if v, ok := config["auth_url"].(string); ok && v != "" {
-			p.authURL = v
-		}
-		if v, ok := config["username"].(string); ok && v != "" {
-			p.username = v
-		}
-		if v, ok := config["password"].(string); ok && v != "" {
-			p.password = v
-		}
-		if v, ok := config["tenant_name"].(string); ok && v != "" {
-			p.tenantName = v
-		}
-		if v, ok := config["region"].(string); ok && v != "" {
-			p.region = v
-		}
-		if v, ok := config["domain_name"].(string); ok && v != "" {
-			p.domainName = v
+	p.applyConfig(config)
+	return p
+}
+
+// applyConfig reads the habitat block.
+func (p *OpenStackProvider) applyConfig(config map[string]interface{}) {
+	set := func(dst *string, keys ...string) {
+		for _, key := range keys {
+			if v, ok := config[key].(string); ok && v != "" {
+				*dst = v
+			}
 		}
 	}
-	return p
+	s := &p.settings
+	set(&s.AuthURL, "auth_url")
+	set(&s.Username, "username")
+	set(&s.Password, "password")
+	set(&s.Project, "tenant_name", "project_name")
+	set(&s.UserDomain, "domain_name", "user_domain_name")
+	set(&s.Region, "region")
+	set(&s.AppCredID, "application_credential_id")
+	set(&s.AppCredSecret, "application_credential_secret")
+	set(&s.Interface, "interface")
+	set(&s.CAFile, "ca_file")
+	if v, ok := config["insecure"].(bool); ok {
+		s.Insecure = v
+	}
 }
 
 func (p *OpenStackProvider) Name() string    { return "openstack" }
@@ -129,26 +132,7 @@ func (p *OpenStackProvider) SupportedTypes() []core.ResourceType {
 
 // Configure stores config; the API client is built lazily on first use.
 func (p *OpenStackProvider) Configure(ctx context.Context, config map[string]interface{}) error {
-	if config != nil {
-		if v, ok := config["auth_url"].(string); ok && v != "" {
-			p.authURL = v
-		}
-		if v, ok := config["username"].(string); ok && v != "" {
-			p.username = v
-		}
-		if v, ok := config["password"].(string); ok && v != "" {
-			p.password = v
-		}
-		if v, ok := config["tenant_name"].(string); ok && v != "" {
-			p.tenantName = v
-		}
-		if v, ok := config["region"].(string); ok && v != "" {
-			p.region = v
-		}
-		if v, ok := config["domain_name"].(string); ok && v != "" {
-			p.domainName = v
-		}
-	}
+	p.applyConfig(config)
 	return nil
 }
 
@@ -156,7 +140,11 @@ func (p *OpenStackProvider) connect() error {
 	if p.api != nil {
 		return nil
 	}
-	p.api = newRealOpenStackAPI(p.authURL, p.username, p.password, p.tenantName, p.region, p.domainName)
+	api, err := newRealOpenStackAPI(p.settings)
+	if err != nil {
+		return err
+	}
+	p.api = api
 	return nil
 }
 
@@ -279,22 +267,22 @@ func (p *OpenStackProvider) Diff(ctx context.Context, current *core.ResourceStat
 	var changes []core.FieldChange
 	switch desired.Type {
 	case "openstack:instance":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("flavor_id", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("image_id", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("network_id", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("flavor_id", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("image_id", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("network_id", current.Inputs, desired.Inputs)...)
 	case "openstack:network":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
 	case "openstack:subnet":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("cidr", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("network_id", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("cidr", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("network_id", current.Inputs, desired.Inputs)...)
 	case "openstack:security_group":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("description", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("description", current.Inputs, desired.Inputs)...)
 	case "openstack:volume":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("size", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("size", current.Inputs, desired.Inputs)...)
 	}
 
 	kind := core.ChangeNoOp
@@ -306,19 +294,24 @@ func (p *OpenStackProvider) Diff(ctx context.Context, current *core.ResourceStat
 
 // ── Instance (openstack:instance) ─────────────────────────────────────────────
 
+// instanceOptions are the declared inputs, with the name defaulted to the
+// resource's own name.
+func instanceOptions(args core.ResourceArgs) map[string]interface{} {
+	opts := make(map[string]interface{}, len(args.Inputs)+1)
+	for k, v := range args.Inputs {
+		opts[k] = v
+	}
+	opts["name"] = getStringInputFallback(args.Inputs, "name", args.Name)
+	return opts
+}
+
+// instanceOutputs are the values other resources can reference.
+func instanceOutputs(info *ServerInfo) core.Outputs {
+	return core.Outputs{"id": info.ID, "ipv4": info.IPv4, "floating_ipv4": info.FloatingIPv4}
+}
+
 func (p *OpenStackProvider) createInstance(ctx context.Context, args core.ResourceArgs) (*core.ResourceState, error) {
-	opts := map[string]interface{}{
-		"name": getStringInputFallback(args.Inputs, "name", args.Name),
-	}
-	if v, ok := args.Inputs["flavor_id"].(string); ok && v != "" {
-		opts["flavor_id"] = v
-	}
-	if v, ok := args.Inputs["image_id"].(string); ok && v != "" {
-		opts["image_id"] = v
-	}
-	if v, ok := args.Inputs["network_id"].(string); ok && v != "" {
-		opts["network_id"] = v
-	}
+	opts := instanceOptions(args)
 
 	info, err := p.api.CreateServer(ctx, opts)
 	if err != nil {
@@ -331,7 +324,7 @@ func (p *OpenStackProvider) createInstance(ctx context.Context, args core.Resour
 		Name:       args.Name,
 		Status:     core.StatusRunning,
 		Inputs:     args.Inputs,
-		Outputs:    core.Outputs{"id": info.ID},
+		Outputs:    instanceOutputs(info),
 		ExternalID: info.ID,
 		ProviderID: "openstack",
 		CreatedAt:  time.Now(),
@@ -360,29 +353,17 @@ func (p *OpenStackProvider) readInstance(ctx context.Context, id core.ResourceID
 		ProviderID: "openstack",
 		Status:     status,
 		Inputs: core.Inputs{
-			"name":       info.Name,
-			"flavor_id":  info.FlavorID,
-			"image_id":   info.ImageID,
-			"network_id": info.NetworkID,
+			"name":      info.Name,
+			"flavor_id": info.FlavorID,
+			"image_id":  info.ImageID,
 		},
-		Outputs:   core.Outputs{"id": info.ID},
+		Outputs:   instanceOutputs(info),
 		UpdatedAt: time.Now(),
 	}, nil
 }
 
 func (p *OpenStackProvider) updateInstance(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
-	opts := map[string]interface{}{
-		"name": getStringInputFallback(desired.Inputs, "name", desired.Name),
-	}
-	if v, ok := desired.Inputs["flavor_id"].(string); ok && v != "" {
-		opts["flavor_id"] = v
-	}
-	if v, ok := desired.Inputs["image_id"].(string); ok && v != "" {
-		opts["image_id"] = v
-	}
-	if v, ok := desired.Inputs["network_id"].(string); ok && v != "" {
-		opts["network_id"] = v
-	}
+	opts := instanceOptions(desired)
 
 	if _, err := p.api.UpdateServer(ctx, current.ExternalID, opts); err != nil {
 		return nil, fmt.Errorf("openstack: update instance %q: %w", desired.Name, err)

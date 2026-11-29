@@ -38,11 +38,11 @@ spawn "openstack:volume" as "data-vol"
 end
 
 spawn "openstack:instance" as "web-01"
-  needs:     @app-subnet, @web-sg, @data-vol
-  name:      "web-01"
-  flavor:    "m1.medium"
-  image:     "ubuntu-22.04"
-  network:   @app-net.id
+  needs:           @app-subnet, @web-sg, @data-vol
+  name:            "web-01"
+  flavor:          "m1.medium"
+  image:           "ubuntu-22.04"
+  network:         @app-net.id
   security_groups: ["web-security-group"]
 end
 
