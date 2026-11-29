@@ -32,6 +32,36 @@ habitat "fly"
 end
 ```
 
+### Timeouts and retries
+
+Every provider's `habitat` block accepts two optional settings:
+
+```scute
+habitat "openstack"
+  # ...
+  timeout_seconds: 120   # how long one API request may take (default 60)
+  max_retries:     5     # retries after a retryable failure (default 3; 0 turns retries off)
+end
+```
+
+What is retried:
+
+| Failure | Retried for |
+|---|---|
+| The API says it is rate limiting (HTTP 429) | every request, waiting as long as the API asks |
+| A network error, or HTTP 502, 503 or 504 | requests that are safe to repeat: reads, updates and deletes |
+| The same, on a request that creates something | **not retried** |
+
+A create is not repeated after a network or server error because the first
+attempt may have worked, and a second one could make a duplicate. Gecko
+reports the error; run `gecko crawl` to see whether the resource exists.
+
+Retries wait longer each time, with some randomness, and stop at once when
+you interrupt Gecko.
+
+If a provider cannot change something in place, its update fails with that
+explanation. Gecko never records a change it did not make.
+
 ## The lazy connect pattern
 
 Every provider follows the same pattern:

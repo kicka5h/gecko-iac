@@ -86,12 +86,14 @@ type OneTemplateInfo struct {
 
 // OpenNebulaProvider manages OpenNebula resources via the XML-RPC API.
 type OpenNebulaProvider struct {
-	endpoint string
-	username string
-	password string
-	caFile   string
-	insecure bool
-	api      opennebulaAPI
+	endpoint  string
+	username  string
+	password  string
+	caFile    string
+	insecure  bool
+	opts      apiOptions
+	configErr error
+	api       opennebulaAPI
 }
 
 // NewOpenNebulaProvider creates a new OpenNebula provider with optional config.
@@ -114,6 +116,11 @@ func (p *OpenNebulaProvider) applyConfig(config map[string]interface{}) {
 	}
 	if v, ok := config["insecure"].(bool); ok {
 		p.insecure = v
+	}
+	if opts, err := parseAPIOptions("opennebula", config); err != nil {
+		p.configErr = err
+	} else if opts != (apiOptions{}) {
+		p.opts = opts
 	}
 }
 
@@ -141,11 +148,17 @@ func (p *OpenNebulaProvider) connect() error {
 	if p.username == "" || p.password == "" {
 		return fmt.Errorf("opennebula: username and password are required in the habitat block")
 	}
+	if p.configErr != nil {
+		return p.configErr
+	}
 	client, err := newAPIHTTPClient("opennebula", p.caFile, p.insecure)
 	if err != nil {
 		return err
 	}
-	p.api = newRealOpenNebulaAPI(client, p.endpoint, p.username, p.password)
+	client.Timeout = p.opts.timeout()
+	api := newRealOpenNebulaAPI(client, p.endpoint, p.username, p.password)
+	api.attempts = p.opts.attempts()
+	p.api = api
 	return nil
 }
 

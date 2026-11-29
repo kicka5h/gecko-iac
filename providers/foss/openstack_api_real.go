@@ -33,6 +33,8 @@ type openstackSettings struct {
 	// certificate checking off and is only for a lab.
 	CAFile   string
 	Insecure bool
+	// API holds the request timeout and retry settings.
+	API apiOptions
 }
 
 // realOpenStackAPI implements openstackAPI with the OpenStack REST APIs
@@ -124,30 +126,55 @@ func (r *realOpenStackAPI) authenticate(ctx context.Context) error {
 	}
 
 	// The token arrives in a response header, which the shared REST client
-	// does not expose, so this one call is made directly.
+	// does not expose, so this one call is made directly. Asking for a token
+	// is safe to repeat, so transient failures are retried.
 	payload, _ := json.Marshal(map[string]interface{}{"auth": auth})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.identityURL()+"/auth/tokens", bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 	client := *r.client
-	client.Timeout = defaultAPITimeout
-	resp, err := client.Do(req)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
+	client.Timeout = s.API.timeout()
+	var (
+		body   []byte
+		header http.Header
+	)
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.identityURL()+"/auth/tokens", bytes.NewReader(payload))
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("openstack: cannot reach the identity service at %s: %w", r.identityURL(), err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
-	if err != nil {
-		return fmt.Errorf("openstack identity: reading response: %w", err)
-	}
-	if resp.StatusCode != http.StatusCreated {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		resp, err := client.Do(req)
+		last := attempt+1 >= s.API.attempts()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !last {
+				if serr := r.sleep(ctx, retryDelay(attempt, "")); serr != nil {
+					return serr
+				}
+				continue
+			}
+			var ue *url.Error
+			if errors.As(err, &ue) {
+				err = ue.Err
+			}
+			return fmt.Errorf("openstack: cannot reach the identity service at %s: %w", r.identityURL(), err)
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+		_ = resp.Body.Close()
+		if err != nil {
+			return fmt.Errorf("openstack identity: reading response: %w", err)
+		}
+		if resp.StatusCode == http.StatusCreated {
+			header = resp.Header
+			break
+		}
+		if !last && retryable(http.MethodGet, resp.StatusCode, false) {
+			if serr := r.sleep(ctx, retryDelay(attempt, resp.Header.Get("Retry-After"))); serr != nil {
+				return serr
+			}
+			continue
+		}
 		return &apiError{Provider: "openstack identity", Method: http.MethodPost, Path: "/auth/tokens",
 			Status: resp.StatusCode, Message: openstackErrorMessage(body)}
 	}
@@ -169,7 +196,7 @@ func (r *realOpenStackAPI) authenticate(ctx context.Context) error {
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return fmt.Errorf("openstack identity: the token response is not the expected JSON: %w", err)
 	}
-	token := resp.Header.Get("X-Subject-Token")
+	token := header.Get("X-Subject-Token")
 	if token == "" {
 		return errors.New("openstack identity: the response carried no token")
 	}
@@ -262,6 +289,7 @@ func (r *realOpenStackAPI) call(ctx context.Context, serviceTypes []string, path
 			errorMessage: openstackErrorMessage,
 			sleep:        r.sleep,
 		}
+		rest.configure(r.settings.API)
 		err = rest.do(ctx, method, path, query, in, out)
 		if apiStatus(err) == http.StatusUnauthorized && attempt == 0 {
 			continue // the token expired or was revoked; get a new one

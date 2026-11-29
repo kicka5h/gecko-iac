@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	proxmox "github.com/luthermonson/go-proxmox"
 
@@ -681,5 +682,22 @@ func TestProxmoxCreateVM_APIError_Propagates(t *testing.T) {
 	}
 	if !errors.Is(err, apiErr) {
 		t.Errorf("want wrapped apiErr, got %v", err)
+	}
+}
+
+// ── Resilience settings ───────────────────────────────────────────────────────
+
+func TestProxmoxResilienceSettings(t *testing.T) {
+	bad := NewProxmoxProvider(map[string]interface{}{"timeout_seconds": -1})
+	if err := bad.connect(); err == nil {
+		t.Error("a negative timeout_seconds must be rejected before connecting")
+	}
+
+	p := NewProxmoxProvider(map[string]interface{}{"timeout_seconds": 5, "max_retries": 0})
+	if p.opts.timeout() != 5*time.Second || p.opts.attempts() != 1 {
+		t.Errorf("settings were not applied: %+v", p.opts)
+	}
+	if err := p.connect(); err != nil {
+		t.Errorf("valid settings must connect: %v", err)
 	}
 }

@@ -68,6 +68,8 @@ type UbicloudProvider struct {
 	projectID string
 	location  string // default location for resources that do not name one
 	apiURL    string
+	opts      apiOptions
+	configErr error
 	api       ubicloudAPI
 }
 
@@ -97,6 +99,11 @@ func (p *UbicloudProvider) applyConfig(config map[string]interface{}) {
 	if v, ok := config["api_url"].(string); ok && v != "" {
 		p.apiURL = v
 	}
+	if opts, err := parseAPIOptions("ubicloud", config); err != nil {
+		p.configErr = err
+	} else if opts != (apiOptions{}) {
+		p.opts = opts
+	}
 }
 
 func (p *UbicloudProvider) Name() string    { return "ubicloud" }
@@ -125,7 +132,12 @@ func (p *UbicloudProvider) connect() error {
 	if p.projectID == "" {
 		return fmt.Errorf("ubicloud: project_id is required in the habitat block")
 	}
-	p.api = newRealUbicloudAPI(&http.Client{}, p.apiURL, p.apiToken, p.projectID, p.location)
+	if p.configErr != nil {
+		return p.configErr
+	}
+	api := newRealUbicloudAPI(&http.Client{}, p.apiURL, p.apiToken, p.projectID, p.location)
+	api.rest.configure(p.opts)
+	p.api = api
 	return nil
 }
 

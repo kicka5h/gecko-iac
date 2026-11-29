@@ -64,3 +64,10 @@ func getStringInputFallback(inputs core.Inputs, key, fallback string) string {
 	}
 	return fallback
 }
+
+// errNotUpdatable is returned by Update for a resource type that has no
+// in-place change. Reporting success there would record the new
+// configuration in state while the real resource stayed as it was.
+func errNotUpdatable(provider, what string) error {
+	return fmt.Errorf("%s: %s cannot be changed in place. Remove it and create it again to apply the change", provider, what)
+}

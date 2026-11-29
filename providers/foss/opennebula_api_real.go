@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // OpenNebula error codes returned as the third element of every response.
@@ -49,17 +50,57 @@ type realOpenNebulaAPI struct {
 	client   *http.Client
 	endpoint string
 	session  string
+	attempts int                                              // total tries for a retryable failure
+	sleep    func(ctx context.Context, d time.Duration) error // replaced in tests
 }
 
 func newRealOpenNebulaAPI(client *http.Client, endpoint, username, password string) *realOpenNebulaAPI {
-	return &realOpenNebulaAPI{client: client, endpoint: endpoint, session: username + ":" + password}
+	return &realOpenNebulaAPI{
+		client: client, endpoint: endpoint, session: username + ":" + password,
+		attempts: defaultAPIAttempts, sleep: sleepContext,
+	}
+}
+
+// oneRepeatable reports whether a method can be sent again when it is
+// unknown whether the first attempt took effect. Creating something cannot:
+// a repeat could create a second VM or network.
+func oneRepeatable(method string) bool {
+	return !strings.HasSuffix(method, ".allocate") && !strings.HasSuffix(method, ".instantiate")
 }
 
 // call runs one method and returns its value.
 func (r *realOpenNebulaAPI) call(ctx context.Context, method string, params ...interface{}) (interface{}, error) {
 	all := append([]interface{}{r.session}, params...)
-	result, err := xmlrpcCall(ctx, r.client, r.endpoint, method, all...)
+	var (
+		result []interface{}
+		err    error
+	)
+	for attempt := 0; ; attempt++ {
+		result, err = xmlrpcCall(ctx, r.client, r.endpoint, method, all...)
+		if err == nil || ctx.Err() != nil || attempt+1 >= r.attempts {
+			break
+		}
+		// A rate-limiting proxy did not pass the call on, so any method may
+		// be repeated. Otherwise only repeatable methods are.
+		var he *xmlrpcHTTPError
+		rateLimited := errors.As(err, &he) && he.Status == http.StatusTooManyRequests
+		transient := !errors.As(err, &he) || he.Status == http.StatusBadGateway ||
+			he.Status == http.StatusServiceUnavailable || he.Status == http.StatusGatewayTimeout
+		if !rateLimited && !(transient && oneRepeatable(method)) {
+			break
+		}
+		retryAfter := ""
+		if he != nil {
+			retryAfter = he.RetryAfter
+		}
+		if serr := r.sleep(ctx, retryDelay(attempt, retryAfter)); serr != nil {
+			return nil, serr
+		}
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		// Transport errors are reported without the session string.
 		return nil, fmt.Errorf("opennebula: %s at %s: %w", method, r.endpoint, err)
 	}

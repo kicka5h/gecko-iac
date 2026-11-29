@@ -71,10 +71,12 @@ type SecretInfo struct {
 
 // FlyProvider manages Fly.io resources via the Machines REST API.
 type FlyProvider struct {
-	apiToken string
-	org      string
-	region   string
-	api      flyAPI
+	apiToken  string
+	org       string
+	region    string
+	opts      apiOptions
+	configErr error
+	api       flyAPI
 }
 
 // NewFlyProvider creates a new Fly.io provider with optional config.
@@ -100,6 +102,11 @@ func (p *FlyProvider) applyConfig(config map[string]interface{}) {
 	}
 	if v, ok := config["region"].(string); ok && v != "" {
 		p.region = v
+	}
+	if opts, err := parseAPIOptions("fly", config); err != nil {
+		p.configErr = err
+	} else if opts != (apiOptions{}) {
+		p.opts = opts
 	}
 }
 
@@ -127,8 +134,12 @@ func (p *FlyProvider) connect() error {
 	if p.apiToken == "" {
 		return fmt.Errorf("fly: api_token is required in the habitat block")
 	}
-	httpClient := &http.Client{}
-	p.api = newRealFlyAPI(httpClient, "https://api.machines.dev/v1", p.apiToken)
+	if p.configErr != nil {
+		return p.configErr
+	}
+	api := newRealFlyAPI(&http.Client{}, "https://api.machines.dev/v1", p.apiToken)
+	api.rest.configure(p.opts)
+	p.api = api
 	return nil
 }
 
@@ -319,8 +330,7 @@ func (p *FlyProvider) readApp(ctx context.Context, id core.ResourceID, externalI
 }
 
 func (p *FlyProvider) updateApp(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
-	// Fly.io apps cannot be updated in place; return current state.
-	return current, nil
+	return nil, errNotUpdatable("fly", "an app's name and organization")
 }
 
 func (p *FlyProvider) deleteApp(ctx context.Context, state *core.ResourceState) error {
@@ -512,8 +522,7 @@ func (p *FlyProvider) readVolume(ctx context.Context, id core.ResourceID, extern
 }
 
 func (p *FlyProvider) updateVolume(ctx context.Context, current *core.ResourceState, desired core.ResourceArgs) (*core.ResourceState, error) {
-	// Fly.io volumes cannot be updated in place; return current state.
-	return current, nil
+	return nil, errNotUpdatable("fly", "a volume")
 }
 
 func (p *FlyProvider) deleteVolume(ctx context.Context, state *core.ResourceState) error {

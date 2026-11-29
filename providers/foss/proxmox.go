@@ -399,6 +399,8 @@ type ProxmoxProvider struct {
 	tokenSecret string
 	node        string
 	insecure    bool
+	opts        apiOptions
+	configErr   error
 	api         proxmoxAPI
 }
 
@@ -424,8 +426,18 @@ func NewProxmoxProvider(config map[string]interface{}) *ProxmoxProvider {
 		if v, ok := config["insecure"].(bool); ok {
 			p.insecure = v
 		}
+		p.applyAPIOptions(config)
 	}
 	return p
+}
+
+// applyAPIOptions reads timeout_seconds and max_retries.
+func (p *ProxmoxProvider) applyAPIOptions(config map[string]interface{}) {
+	if opts, err := parseAPIOptions("proxmox", config); err != nil {
+		p.configErr = err
+	} else if opts != (apiOptions{}) {
+		p.opts = opts
+	}
 }
 
 func (p *ProxmoxProvider) Name() string    { return "proxmox" }
@@ -471,6 +483,7 @@ func (p *ProxmoxProvider) Configure(ctx context.Context, config map[string]inter
 		if v, ok := config["insecure"].(bool); ok {
 			p.insecure = v
 		}
+		p.applyAPIOptions(config)
 	}
 	return nil
 }
@@ -479,9 +492,17 @@ func (p *ProxmoxProvider) connect() error {
 	if p.api != nil {
 		return nil
 	}
+	if p.configErr != nil {
+		return p.configErr
+	}
+	// Without a timeout a hung Proxmox API would hang Gecko with it.
 	httpClient := &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: p.insecure}, //nolint:gosec
+		Timeout: p.opts.timeout(),
+		Transport: &retryTransport{
+			base: &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: p.insecure}, //nolint:gosec
+			},
+			attempts: p.opts.attempts(),
 		},
 	}
 	client := proxmox.NewClient(p.endpoint,
