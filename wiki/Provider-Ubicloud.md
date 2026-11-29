@@ -1,15 +1,17 @@
 # Provider: Ubicloud
 
-> **Status: alpha** — API client implementation in progress
+> **Status: alpha.** The API client is implemented against the published
+> Ubicloud API specification and tested against a simulated API. It has not
+> yet been run against a live Ubicloud project.
 
-The `ubicloud` provider manages virtual machines, firewalls, and subnets via the Ubicloud API.
+The `ubicloud` provider manages virtual machines, firewalls, and private subnets via the Ubicloud API. Ubicloud is open source; point `api_url` at your own installation to manage that instead of the hosted service.
 
 ## Resource types
 
 | Type | Description |
 |---|---|
 | `ubicloud:vm` | Virtual machine |
-| `ubicloud:firewall` | Firewall with ingress/egress rules |
+| `ubicloud:firewall` | Firewall |
 | `ubicloud:subnet` | Private subnet |
 
 ## Habitat config
@@ -17,7 +19,9 @@ The `ubicloud` provider manages virtual machines, firewalls, and subnets via the
 ```scute
 habitat "ubicloud"
   api_token:  env("UBICLOUD_API_TOKEN")
-  project_id: "prj-abc123"
+  project_id: env("UBICLOUD_PROJECT_ID")   # looks like pj...
+  location:   "eu-central-h1"              # default for resources that do not set one
+  # api_url:  "https://ubicloud.example.internal"   # self-hosted Ubicloud
 end
 ```
 
@@ -25,23 +29,43 @@ end
 
 ```scute
 spawn "ubicloud:firewall" as "web-fw"
-  name: "web-firewall"
-  rules: [
-    { direction: "inbound", protocol: "tcp", port: 443 },
-    { direction: "inbound", protocol: "tcp", port: 80 }
-  ]
+  name:        "web-firewall"
+  description: "Web traffic"
+end
+
+spawn "ubicloud:subnet" as "app-net"
+  name:        "app-subnet"
+  firewall_id: @web-fw.id
 end
 
 spawn "ubicloud:vm" as "web-node"
-  needs:    @web-fw
-  name:     "web-node"
-  size:     "standard-2"
-  image:    "ubuntu-22.04"
-  location: "eu-central-h1"
-  firewall: @web-fw.id
-  ssh_key:  "deploy-key"
+  needs:             @app-net
+  name:              "web-node"
+  size:              "standard-2"
+  boot_image:        "ubuntu-noble"
+  public_key:        file("~/.ssh/id_ed25519.pub")
+  private_subnet_id: @app-net.id
 end
 ```
+
+## Fields
+
+| Resource | Inputs | Outputs |
+|---|---|---|
+| `ubicloud:vm` | `public_key` (required), `name`, `location`, `size`, `boot_image`, `unix_user`, `storage_size` (GiB), `enable_ip4`, `private_subnet_id`, `init_script` | `id`, `ip` / `ip4`, `ip6`, `private_ipv4` |
+| `ubicloud:firewall` | `name`, `location`, `description` | `id` |
+| `ubicloud:subnet` | `name`, `location`, `firewall_id` | `id`, `cidr` |
+
+### Things to know
+
+- Every resource lives in a location and is identified by its name there.
+- `public_key` is an SSH public key, or the name of a key registered in the
+  project.
+- A VM cannot be changed after it is created. Changing its size, location or
+  image needs a new VM, and Gecko says so instead of pretending to update it.
+- A subnet's address range is assigned by Ubicloud and reported as the `cidr`
+  output. It cannot be set.
+- Firewall rules are not managed yet; only the firewall itself is.
 
 ## Building
 

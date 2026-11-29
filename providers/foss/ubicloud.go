@@ -32,11 +32,14 @@ type ubicloudAPI interface {
 
 // UbiVMInfo holds the fields gecko cares about for a Ubicloud VM.
 type UbiVMInfo struct {
-	ID       string
-	Name     string
-	Status   string
-	Size     string
-	Location string
+	ID          string
+	Name        string
+	Status      string
+	Size        string
+	Location    string
+	IP4         string
+	IP6         string
+	PrivateIPv4 string
 }
 
 // UbiFirewallInfo holds the fields gecko cares about for a Ubicloud firewall.
@@ -44,6 +47,7 @@ type UbiFirewallInfo struct {
 	ID          string
 	Name        string
 	Description string
+	Location    string
 }
 
 // UbiSubnetInfo holds the fields gecko cares about for a Ubicloud subnet.
@@ -57,24 +61,42 @@ type UbiSubnetInfo struct {
 // ── UbicloudProvider ──────────────────────────────────────────────────────────
 
 // UbicloudProvider manages Ubicloud resources via the Ubicloud REST API.
+// Ubicloud is open source, so the API address is configurable for
+// self-hosted installations.
 type UbicloudProvider struct {
 	apiToken  string
 	projectID string
+	location  string // default location for resources that do not name one
+	apiURL    string
 	api       ubicloudAPI
 }
 
+const ubicloudDefaultAPI = "https://api.ubicloud.com"
+
 // NewUbicloudProvider creates a new Ubicloud provider with optional config.
 func NewUbicloudProvider(config map[string]interface{}) *UbicloudProvider {
-	p := &UbicloudProvider{}
-	if config != nil {
-		if v, ok := config["api_token"].(string); ok && v != "" {
+	p := &UbicloudProvider{apiURL: ubicloudDefaultAPI}
+	p.applyConfig(config)
+	return p
+}
+
+// applyConfig reads the habitat block. The credential may be written as
+// api_token or token.
+func (p *UbicloudProvider) applyConfig(config map[string]interface{}) {
+	for _, key := range []string{"token", "api_token"} {
+		if v, ok := config[key].(string); ok && v != "" {
 			p.apiToken = v
 		}
-		if v, ok := config["project_id"].(string); ok && v != "" {
-			p.projectID = v
-		}
 	}
-	return p
+	if v, ok := config["project_id"].(string); ok && v != "" {
+		p.projectID = v
+	}
+	if v, ok := config["location"].(string); ok && v != "" {
+		p.location = v
+	}
+	if v, ok := config["api_url"].(string); ok && v != "" {
+		p.apiURL = v
+	}
 }
 
 func (p *UbicloudProvider) Name() string    { return "ubicloud" }
@@ -89,14 +111,7 @@ func (p *UbicloudProvider) SupportedTypes() []core.ResourceType {
 
 // Configure stores config; the API client is built lazily on first use.
 func (p *UbicloudProvider) Configure(ctx context.Context, config map[string]interface{}) error {
-	if config != nil {
-		if v, ok := config["api_token"].(string); ok && v != "" {
-			p.apiToken = v
-		}
-		if v, ok := config["project_id"].(string); ok && v != "" {
-			p.projectID = v
-		}
-	}
+	p.applyConfig(config)
 	return nil
 }
 
@@ -104,14 +119,13 @@ func (p *UbicloudProvider) connect() error {
 	if p.api != nil {
 		return nil
 	}
-	httpClient := &http.Client{
-		Timeout: 30 * time.Second,
+	if p.apiToken == "" {
+		return fmt.Errorf("ubicloud: api_token is required in the habitat block")
 	}
-	p.api = &realUbicloudAPI{
-		client:    httpClient,
-		token:     p.apiToken,
-		projectID: p.projectID,
+	if p.projectID == "" {
+		return fmt.Errorf("ubicloud: project_id is required in the habitat block")
 	}
+	p.api = newRealUbicloudAPI(&http.Client{}, p.apiURL, p.apiToken, p.projectID, p.location)
 	return nil
 }
 
@@ -218,16 +232,17 @@ func (p *UbicloudProvider) Diff(ctx context.Context, current *core.ResourceState
 	var changes []core.FieldChange
 	switch desired.Type {
 	case "ubicloud:vm":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("size", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("location", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("size", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("location", current.Inputs, desired.Inputs)...)
 	case "ubicloud:firewall":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("description", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("description", current.Inputs, desired.Inputs)...)
 	case "ubicloud:subnet":
-		changes = append(changes, compareField("name", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("cidr", current.Inputs, desired.Inputs)...)
-		changes = append(changes, compareField("location", current.Inputs, desired.Inputs)...)
+		// The address range is assigned by Ubicloud and reported as an
+		// output; it is not something the configuration can set.
+		changes = append(changes, compareDeclared("name", current.Inputs, desired.Inputs)...)
+		changes = append(changes, compareDeclared("location", current.Inputs, desired.Inputs)...)
 	}
 
 	kind := core.ChangeNoOp
@@ -251,8 +266,8 @@ func (p *UbicloudProvider) createVM(ctx context.Context, args core.ResourceArgs)
 		Name:       args.Name,
 		Status:     core.StatusRunning,
 		Inputs:     args.Inputs,
-		Outputs:    core.Outputs{"id": info.ID},
-		ExternalID: info.ID,
+		Outputs:    ubiVMOutputs(info),
+		ExternalID: info.Location + "/" + info.Name,
 		ProviderID: "ubicloud",
 		CreatedAt:  time.Now(),
 		UpdatedAt:  time.Now(),
@@ -284,7 +299,7 @@ func (p *UbicloudProvider) readVM(ctx context.Context, id core.ResourceID, exter
 			"size":     info.Size,
 			"location": info.Location,
 		},
-		Outputs:   core.Outputs{"id": info.ID},
+		Outputs:   ubiVMOutputs(info),
 		UpdatedAt: time.Now(),
 	}, nil
 }
@@ -317,7 +332,7 @@ func (p *UbicloudProvider) createFirewall(ctx context.Context, args core.Resourc
 		Status:     core.StatusRunning,
 		Inputs:     args.Inputs,
 		Outputs:    core.Outputs{"id": info.ID},
-		ExternalID: info.ID,
+		ExternalID: info.Location + "/" + info.Name,
 		ProviderID: "ubicloud",
 		CreatedAt:  time.Now(),
 		UpdatedAt:  time.Now(),
@@ -375,8 +390,8 @@ func (p *UbicloudProvider) createSubnet(ctx context.Context, args core.ResourceA
 		Name:       args.Name,
 		Status:     core.StatusRunning,
 		Inputs:     args.Inputs,
-		Outputs:    core.Outputs{"id": info.ID},
-		ExternalID: info.ID,
+		Outputs:    core.Outputs{"id": info.ID, "cidr": info.CIDR},
+		ExternalID: info.Location + "/" + info.Name,
 		ProviderID: "ubicloud",
 		CreatedAt:  time.Now(),
 		UpdatedAt:  time.Now(),
@@ -400,10 +415,9 @@ func (p *UbicloudProvider) readSubnet(ctx context.Context, id core.ResourceID, e
 		Status:     core.StatusRunning,
 		Inputs: core.Inputs{
 			"name":     info.Name,
-			"cidr":     info.CIDR,
 			"location": info.Location,
 		},
-		Outputs:   core.Outputs{"id": info.ID},
+		Outputs:   core.Outputs{"id": info.ID, "cidr": info.CIDR},
 		UpdatedAt: time.Now(),
 	}, nil
 }
@@ -417,54 +431,13 @@ func (p *UbicloudProvider) deleteSubnet(ctx context.Context, state *core.Resourc
 	return p.api.DeleteSubnet(ctx, state.ExternalID)
 }
 
-// ── Real API implementation (stub) ────────────────────────────────────────────
-
-type realUbicloudAPI struct {
-	client    *http.Client
-	token     string
-	projectID string
-}
-
-func (r *realUbicloudAPI) CreateVM(ctx context.Context, name string, opts map[string]interface{}) (*UbiVMInfo, error) {
-	return nil, fmt.Errorf("ubicloud: CreateVM not yet implemented")
-}
-
-func (r *realUbicloudAPI) GetVM(ctx context.Context, id string) (*UbiVMInfo, error) {
-	return nil, fmt.Errorf("ubicloud: GetVM not yet implemented")
-}
-
-func (r *realUbicloudAPI) UpdateVM(ctx context.Context, id string, opts map[string]interface{}) (*UbiVMInfo, error) {
-	return nil, fmt.Errorf("ubicloud: UpdateVM not yet implemented")
-}
-
-func (r *realUbicloudAPI) DeleteVM(ctx context.Context, id string) error {
-	return fmt.Errorf("ubicloud: DeleteVM not yet implemented")
-}
-
-func (r *realUbicloudAPI) CreateFirewall(ctx context.Context, name string, opts map[string]interface{}) (*UbiFirewallInfo, error) {
-	return nil, fmt.Errorf("ubicloud: CreateFirewall not yet implemented")
-}
-
-func (r *realUbicloudAPI) GetFirewall(ctx context.Context, id string) (*UbiFirewallInfo, error) {
-	return nil, fmt.Errorf("ubicloud: GetFirewall not yet implemented")
-}
-
-func (r *realUbicloudAPI) UpdateFirewall(ctx context.Context, id string, opts map[string]interface{}) (*UbiFirewallInfo, error) {
-	return nil, fmt.Errorf("ubicloud: UpdateFirewall not yet implemented")
-}
-
-func (r *realUbicloudAPI) DeleteFirewall(ctx context.Context, id string) error {
-	return fmt.Errorf("ubicloud: DeleteFirewall not yet implemented")
-}
-
-func (r *realUbicloudAPI) CreateSubnet(ctx context.Context, name string, opts map[string]interface{}) (*UbiSubnetInfo, error) {
-	return nil, fmt.Errorf("ubicloud: CreateSubnet not yet implemented")
-}
-
-func (r *realUbicloudAPI) GetSubnet(ctx context.Context, id string) (*UbiSubnetInfo, error) {
-	return nil, fmt.Errorf("ubicloud: GetSubnet not yet implemented")
-}
-
-func (r *realUbicloudAPI) DeleteSubnet(ctx context.Context, id string) error {
-	return fmt.Errorf("ubicloud: DeleteSubnet not yet implemented")
+// ubiVMOutputs are the values other resources can reference.
+func ubiVMOutputs(info *UbiVMInfo) core.Outputs {
+	return core.Outputs{
+		"id":           info.ID,
+		"ip":           info.IP4,
+		"ip4":          info.IP4,
+		"ip6":          info.IP6,
+		"private_ipv4": info.PrivateIPv4,
+	}
 }
