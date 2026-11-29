@@ -46,6 +46,16 @@ jobs:
           GECKO_TEST_UBICLOUD_PROJECT: ${{ vars.GECKO_TEST_UBICLOUD_PROJECT }}
           GECKO_TEST_UBICLOUD_LOCATION: ${{ vars.GECKO_TEST_UBICLOUD_LOCATION }}
           GECKO_TEST_UBICLOUD_PUBLIC_KEY: ${{ vars.GECKO_TEST_UBICLOUD_PUBLIC_KEY }}
+          GECKO_TEST_OS_AUTH_URL: ${{ vars.GECKO_TEST_OS_AUTH_URL }}
+          GECKO_TEST_OS_USERNAME: ${{ vars.GECKO_TEST_OS_USERNAME }}
+          GECKO_TEST_OS_PASSWORD: ${{ secrets.GECKO_TEST_OS_PASSWORD }}
+          GECKO_TEST_OS_PROJECT: ${{ vars.GECKO_TEST_OS_PROJECT }}
+          GECKO_TEST_OS_DOMAIN: ${{ vars.GECKO_TEST_OS_DOMAIN }}
+          GECKO_TEST_OS_REGION: ${{ vars.GECKO_TEST_OS_REGION }}
+          GECKO_TEST_OS_APP_CRED_ID: ${{ vars.GECKO_TEST_OS_APP_CRED_ID }}
+          GECKO_TEST_OS_APP_CRED_SECRET: ${{ secrets.GECKO_TEST_OS_APP_CRED_SECRET }}
+          GECKO_TEST_OS_FLAVOR: ${{ vars.GECKO_TEST_OS_FLAVOR }}
+          GECKO_TEST_OS_IMAGE: ${{ vars.GECKO_TEST_OS_IMAGE }}
         run: go test -race -coverprofile=coverage.out ./...
 
       # Providers are measured separately (#66). Everything else must stay
